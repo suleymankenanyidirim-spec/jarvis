@@ -13,7 +13,7 @@ from esp_twin import APP_ID
 from .agents.providers import DEFAULT_OLLAMA_URL, PROVIDERS
 from .agents.roles import AgentRole
 
-DEFAULT_SMALL_PART_FACES = 50
+DEFAULT_SMALL_PART_RATIO_PCT = 2.0
 
 
 @dataclass
@@ -45,15 +45,16 @@ def default_agent_configs() -> dict[AgentRole, AgentConfig]:
 class AppSettings:
     agents: dict[AgentRole, AgentConfig] = field(default_factory=default_agent_configs)
     ollama_base_url: str = DEFAULT_OLLAMA_URL
-    # Bu sayıdan az üçgenli parçalar listede tek satırda gruplanır (1 = gruplama yok)
-    small_part_faces: int = DEFAULT_SMALL_PART_FACES
+    # Sınır kutusu köşegeni, modelin köşegeninin bu yüzdesinden küçük parçalar listede
+    # tek satırda gruplanır (0 = gruplama yok)
+    small_part_ratio_pct: float = DEFAULT_SMALL_PART_RATIO_PCT
 
     def to_dict(self) -> dict:
         return {
             "version": 1,
             "agents": {role.value: cfg.to_dict() for role, cfg in self.agents.items()},
             "ollama_base_url": self.ollama_base_url,
-            "small_part_faces": self.small_part_faces,
+            "small_part_ratio_pct": self.small_part_ratio_pct,
         }
 
     @classmethod
@@ -67,10 +68,11 @@ class AppSettings:
         url = data.get("ollama_base_url")
         if not isinstance(url, str) or not url.strip():
             url = DEFAULT_OLLAMA_URL
-        small = data.get("small_part_faces")
-        if not isinstance(small, int) or isinstance(small, bool) or small < 1:
-            small = DEFAULT_SMALL_PART_FACES
-        return cls(agents=agents, ollama_base_url=url.strip(), small_part_faces=small)
+        # Eski sürümlerin "small_part_faces" alanı yok sayılır
+        ratio = data.get("small_part_ratio_pct")
+        if isinstance(ratio, bool) or not isinstance(ratio, (int, float)) or not 0 <= ratio <= 100:
+            ratio = DEFAULT_SMALL_PART_RATIO_PCT
+        return cls(agents=agents, ollama_base_url=url.strip(), small_part_ratio_pct=float(ratio))
 
 
 def default_settings_path() -> Path:

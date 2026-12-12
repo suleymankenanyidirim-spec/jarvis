@@ -61,9 +61,9 @@ def test_many_parts_open_fast_with_single_actor(qtbot, tmp_path, kirintili_stl, 
 def test_small_part_threshold_is_configurable(qtbot, tmp_path, kirintili_stl, memory_keyring):
     store = SettingsStore(tmp_path / "settings.json")
     s = AppSettings()
-    s.small_part_faces = 1  # gruplama kapalı
+    s.small_part_ratio_pct = 0.0  # gruplama kapalı
     store.save(s)
-    assert store.load().small_part_faces == 1
+    assert store.load().small_part_ratio_pct == 0.0
     win = MainWindow(store=store, keystore=KeyStore())
     qtbot.addWidget(win)
     assert _load(qtbot, win, kirintili_stl)
@@ -247,7 +247,10 @@ def test_bat_files_and_gitattributes():
     start = (ROOT / "BASLAT.bat").read_text()
     assert "if errorlevel 1 pause" in start
     for name in ("BASLAT.bat", "KUR.bat"):
-        assert "py -3" in (ROOT / name).read_text()
+        text = (ROOT / name).read_text()
+        assert "py -3" in text
+        # Mağaza'nın sahte python.exe'si "where" ile bulunur ama çalışmaz
+        assert "python --version >nul 2>nul" in text and "where python" not in text
 
 
 def test_parts_panel_fits_columns_and_shows_hidden_on_select(qtbot, tmp_path, robot_kol_stl,
@@ -274,3 +277,31 @@ def test_few_low_poly_parts_are_not_grouped(qtbot, tmp_path, robot_kol_stl, memo
     win = _window(qtbot, tmp_path)
     assert _load(qtbot, win, robot_kol_stl)
     assert win.parts_panel.table.rowCount() == 4
+
+
+# ------------------------------------- küçük parça ölçütü üçgen değil boyut
+def test_large_low_poly_part_not_grouped(qtbot, tmp_path, plaka_ve_kupler_stl, memory_keyring):
+    win = _window(qtbot, tmp_path)
+    assert _load(qtbot, win, plaka_ve_kupler_stl, timeout=30000)
+    assert len(win.parts) == 3001
+    table = win.parts_panel.table
+    assert table.rowCount() == 2
+    assert table.item(0, 0).text() == "Parça 1"
+    assert table.item(0, 3).text() == "50.0 × 50.0 × 5.0"
+    assert table.item(1, 0).text() == "Küçük parçalar (3000)"
+
+
+def test_small_part_ratio_setting_and_old_field_ignored(tmp_path):
+    import json
+
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"small_part_faces": 50, "ollama_base_url": "http://x:1"}))
+    s = SettingsStore(path).load()
+    assert s.small_part_ratio_pct == 2.0 and s.ollama_base_url == "http://x:1"
+    assert not hasattr(s, "small_part_faces")
+    s.small_part_ratio_pct = 5.0
+    SettingsStore(path).save(s)
+    data = json.loads(path.read_text())
+    assert data["small_part_ratio_pct"] == 5.0 and "small_part_faces" not in data
+    path.write_text(json.dumps({"small_part_ratio_pct": -3}))
+    assert SettingsStore(path).load().small_part_ratio_pct == 2.0

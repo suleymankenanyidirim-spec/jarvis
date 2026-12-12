@@ -62,7 +62,7 @@ class MainWindow(QMainWindow):
         self._load_signals.done.connect(self._on_load_done)
 
         self.viewer = ModelViewer()
-        self.parts_panel = PartsPanel(small_part_faces=self.settings.small_part_faces)
+        self.parts_panel = PartsPanel(small_part_ratio_pct=self.settings.small_part_ratio_pct)
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.addWidget(self.viewer)
         self.splitter.addWidget(self.parts_panel)
@@ -255,8 +255,8 @@ class MainWindow(QMainWindow):
                 self.statusBar().showMessage("Ayarlar kaydedildi.")
         finally:
             dialog.deleteLater()  # her açılışta yeni dialog birikmesin
-        if accepted and self.parts_panel.small_part_faces != self.settings.small_part_faces:
-            self.parts_panel.small_part_faces = self.settings.small_part_faces
+        if accepted and self.parts_panel.small_part_ratio_pct != self.settings.small_part_ratio_pct:
+            self.parts_panel.small_part_ratio_pct = self.settings.small_part_ratio_pct
             if self.parts and self.model_path:
                 self.parts_panel.set_parts(self.parts, self.model_path.name)
 

@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QDoubleSpinBox,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
@@ -17,7 +18,6 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
-    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
@@ -186,11 +186,16 @@ class SettingsDialog(QDialog):
     def _build_view_group(self) -> QGroupBox:
         box = QGroupBox("Görünüm")
         grid = QGridLayout(box)
-        self.small_part_spin = QSpinBox()
-        self.small_part_spin.setRange(1, 100000)
-        self.small_part_spin.setValue(self._settings.small_part_faces)
-        self.small_part_spin.setSuffix(" üçgen")
-        self.small_part_spin.setToolTip("Bundan az üçgenli parçalar listede tek satırda gruplanır (1 = gruplama yok)")
+        self.small_part_spin = QDoubleSpinBox()
+        self.small_part_spin.setRange(0.0, 100.0)
+        self.small_part_spin.setDecimals(1)
+        self.small_part_spin.setSingleStep(0.5)
+        self.small_part_spin.setValue(self._settings.small_part_ratio_pct)
+        self.small_part_spin.setPrefix("% ")
+        self.small_part_spin.setToolTip(
+            "Sınır kutusu köşegeni modelin köşegeninin bu yüzdesinden küçük parçalar "
+            "listede tek satırda gruplanır (0 = gruplama yok)"
+        )
         grid.addWidget(QLabel("Küçük parça sınırı"), 0, 0)
         grid.addWidget(self.small_part_spin, 0, 1)
         grid.setColumnStretch(2, 1)
@@ -239,7 +244,7 @@ class SettingsDialog(QDialog):
         }
         url = self.ollama_url.text().strip() or self._settings.ollama_base_url
         return AppSettings(agents=agents, ollama_base_url=url,
-                           small_part_faces=self.small_part_spin.value())
+                           small_part_ratio_pct=self.small_part_spin.value())
 
     def fetch_ollama_models(self) -> None:
         url = self.ollama_url.text().strip()

@@ -21,8 +21,9 @@ Python 3.10 veya üstü gerekir.
   cinsinden olabileceği sorulur ve istenirse 1000 ile ölçeklenir.
 - Model **parçalara** (kabuklara) ayrılır. Birbirine temas eden kapalı parçalar da
   ayrı kalır. Liste: üçgen sayısı, hacim (cm³, yalnız kapalı parçalarda), boyut, kapalı mı.
-  Küçük parçalar (varsayılan 50 üçgenden az) 20'den fazlaysa tek satırda
-  "Küçük parçalar (N)" olarak gruplanır; sınır Ayarlar → Görünüm'den değişir.
+  Küçük parçalar (sınır kutusu köşegeni modelin köşegeninin %2'sinden küçük olanlar)
+  tek satırda "Küçük parçalar (N)" olarak gruplanır; yüzde Ayarlar → Görünüm'den değişir
+  (0 = gruplama yok).
 - 3D görünümde tüm parçalar tek ağda, her parça ayrı renkte; listede seçilen parça
   sarıya boyanır, onay kutusuyla gizlenir.
 - **Dosya → OBJ olarak dışa aktar (Ctrl+E):** her parça OBJ içinde ayrı nesne (`o Parça_1` ...).

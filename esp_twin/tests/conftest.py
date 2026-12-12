@@ -116,3 +116,20 @@ def metre_kutu_stl(tmp_path) -> Path:
     path = tmp_path / "metre_kutu.stl"
     trimesh.creation.box(extents=(0.02, 0.03, 0.05)).export(path)
     return path
+
+
+@pytest.fixture
+def plaka_ve_kupler_stl(tmp_path) -> Path:
+    """1 adet 50x50x5 mm plaka (12 üçgen) + 3000 adet 0.5 mm küp (12'şer üçgen)."""
+    plate = trimesh.creation.box(extents=(50, 50, 5))
+    cube = trimesh.creation.box(extents=(0.5, 0.5, 0.5))
+    n, side = 3000, 15
+    idx = np.arange(n)
+    offsets = np.stack([idx % side, (idx // side) % side, idx // (side * side)], axis=1) * 1.0
+    offsets = offsets + np.array([30, 0, 0])
+    verts = (cube.vertices[None] + offsets[:, None, :]).reshape(-1, 3)
+    faces = (cube.faces[None] + (idx * len(cube.vertices))[:, None, None]).reshape(-1, 3)
+    cubes = trimesh.Trimesh(verts, faces, process=False)
+    path = tmp_path / "plaka_ve_kupler.stl"
+    trimesh.util.concatenate([plate, cubes]).export(path)
+    return path

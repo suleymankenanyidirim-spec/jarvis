@@ -1,11 +1,13 @@
 """Parça listesi paneli.
 
-`small_part_faces` üçgenden küçük parçalar, sayıları GROUP_MIN_COUNT'u aşarsa tek bir
-"Küçük parçalar (N)" satırında gruplanır; binlerce kırıntılı modellerde tablo böylece hızlı kalır.
+Sınır kutusu köşegeni modelin köşegeninin `small_part_ratio_pct` yüzdesinden küçük
+parçalar tek bir "Küçük parçalar (N)" satırında gruplanır. Ölçüt üçgen sayısı değil
+boyuttur: 12 üçgenlik büyük bir plaka küçük sayılmaz; binlerce kırıntılı modellerde tablo böylece hızlı kalır.
 """
 
 from __future__ import annotations
 
+import numpy as np
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
@@ -19,24 +21,23 @@ from PySide6.QtWidgets import (
 )
 
 from esp_twin.core.model_loader import Part
-from esp_twin.core.settings import DEFAULT_SMALL_PART_FACES
+from esp_twin.core.settings import DEFAULT_SMALL_PART_RATIO_PCT
 
 from .viewer import part_color
 
 COLUMNS = ("Ad", "Üçgen", "Hacim (cm³)", "Boyut (mm)", "Kapalı")
 GROUP_COLOR = "#808080"
-# Küçük parçalar ancak bu sayıdan fazlaysa gruplanır. Az üçgenli ama gerçek parçalar
-# (ör. 12 üçgenlik kutular) birkaç tane olduğunda listede tek tek kalır.
-GROUP_MIN_COUNT = 20
+# Tek bir küçük parça için grup satırı açılmaz
+GROUP_MIN_COUNT = 2
 
 
 class PartsPanel(QWidget):
     part_selected = Signal(object)  # list[int] ya da None
     visibility_changed = Signal(object, bool)  # list[int], görünür mü
 
-    def __init__(self, parent: QWidget | None = None, small_part_faces: int = DEFAULT_SMALL_PART_FACES):
+    def __init__(self, parent: QWidget | None = None, small_part_ratio_pct: float = DEFAULT_SMALL_PART_RATIO_PCT):
         super().__init__(parent)
-        self.small_part_faces = small_part_faces
+        self.small_part_ratio_pct = small_part_ratio_pct
         self._parts: list[Part] = []
         self._rows: list[list[int]] = []  # satır → parça numaraları
         self._row_of_part: dict[int, int] = {}
@@ -77,9 +78,10 @@ class PartsPanel(QWidget):
     def set_parts(self, parts: list[Part], source_name: str = "") -> None:
         self._updating = True
         self._parts = list(parts)
-        big = [p for p in parts if p.face_count >= self.small_part_faces]
-        small = [p for p in parts if p.face_count < self.small_part_faces]
-        if len(small) <= GROUP_MIN_COUNT:
+        is_small = self._small_mask(parts)
+        big = [p for p, s in zip(parts, is_small) if not s]
+        small = [p for p, s in zip(parts, is_small) if s]
+        if len(small) < GROUP_MIN_COUNT:
             big, small = list(parts), []
         self._rows = [[p.index] for p in big] + ([[p.index for p in small]] if small else [])
         self._row_of_part = {i: r for r, idx in enumerate(self._rows) for i in idx}
@@ -98,13 +100,23 @@ class PartsPanel(QWidget):
             self._set_row(len(big), f"Küçük parçalar ({len(small)})", GROUP_COLOR, str(faces),
                           "—", "—", "—")
             self.table.item(len(big), 0).setToolTip(
-                f"{self.small_part_faces} üçgenden küçük parçalar. Onay kutusu hepsini gizler/gösterir."
+                f"Boyutu modelin %{self.small_part_ratio_pct:g}'inden küçük parçalar. "
+                "Onay kutusu hepsini gizler/gösterir."
             )
         self.table.setUpdatesEnabled(True)
         self._updating = False
 
         prefix = f"{source_name}: " if source_name else ""
         self.summary.setText(f"{prefix}{len(parts)} parça bulundu.")
+
+    def _small_mask(self, parts: list[Part]) -> np.ndarray:
+        """Parça köşegeni < modelin köşegeni × yüzde ise küçük."""
+        if not parts or self.small_part_ratio_pct <= 0:
+            return np.zeros(len(parts), dtype=bool)
+        bounds = np.array([p.mesh.bounds for p in parts])  # (n, 2, 3)
+        diag = np.linalg.norm(bounds[:, 1] - bounds[:, 0], axis=1)
+        model_diag = np.linalg.norm(bounds[:, 1].max(axis=0) - bounds[:, 0].min(axis=0))
+        return diag < model_diag * self.small_part_ratio_pct / 100.0
 
     def _set_row(self, row: int, name: str, color: str, *cells: str) -> None:
         item = QTableWidgetItem(name)
