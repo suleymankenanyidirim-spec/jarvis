@@ -17,10 +17,14 @@ Python 3.10 veya üstü gerekir.
 ## MVP-0'da neler var
 
 - **Dosya → Aç (Ctrl+O):** STL veya OBJ yükler (birim mm varsayılır).
-- Birbirine bağlı olmayan yüzey grupları ayrı **parça** olarak listelenir:
-  üçgen sayısı, hacim (cm³, yalnız kapalı parçalarda), boyut, kapalı mı.
-- 3D görünümde her parça ayrı renkte; listede seçilen parça sarıya boyanır,
-  onay kutusuyla gizlenir.
+- Yükleme arka planda yapılır, iptal edilebilir. Model 1 mm'den küçükse metre
+  cinsinden olabileceği sorulur ve istenirse 1000 ile ölçeklenir.
+- Model **parçalara** (kabuklara) ayrılır. Birbirine temas eden kapalı parçalar da
+  ayrı kalır. Liste: üçgen sayısı, hacim (cm³, yalnız kapalı parçalarda), boyut, kapalı mı.
+  Küçük parçalar (varsayılan 50 üçgenden az) 20'den fazlaysa tek satırda
+  "Küçük parçalar (N)" olarak gruplanır; sınır Ayarlar → Görünüm'den değişir.
+- 3D görünümde tüm parçalar tek ağda, her parça ayrı renkte; listede seçilen parça
+  sarıya boyanır, onay kutusuyla gizlenir.
 - **Dosya → OBJ olarak dışa aktar (Ctrl+E):** her parça OBJ içinde ayrı nesne (`o Parça_1` ...).
 - **Ayarlar (Ctrl+,):** model ajanı, elektronik ajanı ve denetçi ajan için ayrı sağlayıcı
   ve model (LiteLLM: Claude, OpenAI, Gemini, Ollama). Model adı elle de yazılabilir.

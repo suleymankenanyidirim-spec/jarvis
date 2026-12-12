@@ -14,9 +14,16 @@ def _window(qtbot, tmp_path):
     return win
 
 
+def _load(qtbot, win, path):
+    # Yükleme artık arka planda: bitiş sinyalini bekle
+    with qtbot.waitSignal(win.load_finished, timeout=20000) as blocker:
+        assert win.load_model(path)
+    return blocker.args[0]
+
+
 def test_load_model_lists_parts_and_shows_them(qtbot, tmp_path, two_box_stl, memory_keyring):
     win = _window(qtbot, tmp_path)
-    assert win.load_model(two_box_stl)
+    assert _load(qtbot, win, two_box_stl)
     table = win.parts_panel.table
     assert table.rowCount() == 2
     assert table.item(0, 0).text() == "Parça 1"
@@ -29,7 +36,7 @@ def test_load_model_lists_parts_and_shows_them(qtbot, tmp_path, two_box_stl, mem
         table.item(1, 0).setCheckState(Qt.CheckState.Unchecked)
         assert not win.viewer.is_part_visible(1)
         win.parts_panel.select_part(0)
-        assert win.viewer._selected == 0
+        assert win.viewer._selected == [0]
 
     out = win.export_model(tmp_path / "cikti.obj")
     assert out is not None and out.exists()
@@ -40,7 +47,7 @@ def test_load_failure_shows_warning(qtbot, tmp_path, monkeypatch, memory_keyring
     shown = []
     monkeypatch.setattr("esp_twin.ui.main_window.QMessageBox.warning",
                         lambda *a, **k: shown.append(a[2]))
-    assert not win.load_model(tmp_path / "yok.stl")
+    assert not _load(qtbot, win, tmp_path / "yok.stl")
     assert shown and "bulunamadı" in shown[0]
     assert win.parts_panel.table.rowCount() == 0
 

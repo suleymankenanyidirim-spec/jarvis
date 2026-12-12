@@ -3,6 +3,7 @@ import sys
 from pathlib import Path
 
 import keyring
+import numpy as np
 import pytest
 import trimesh
 from keyring.backend import KeyringBackend
@@ -56,4 +57,62 @@ def make_two_box_mesh() -> trimesh.Trimesh:
 def two_box_stl(tmp_path) -> Path:
     path = tmp_path / "iki_kutu.stl"
     make_two_box_mesh().export(path)
+    return path
+
+
+def make_robot_arm_mesh(gap: float = 0.0) -> trimesh.Trimesh:
+    """Silindir taban + üst üste 3 kutu (20x20x100 mm). gap=0 iken yüzeyler temas eder."""
+    parts = [trimesh.creation.cylinder(radius=40, height=20)]
+    for i in range(3):
+        b = trimesh.creation.box(extents=(20, 20, 100))
+        b.apply_translation((0, 0, 60 + i * 100 + (i + 1) * gap))
+        parts.append(b)
+    return trimesh.util.concatenate(parts)
+
+
+@pytest.fixture
+def robot_kol_stl(tmp_path) -> Path:
+    path = tmp_path / "robot_kol.stl"
+    make_robot_arm_mesh().export(path)
+    return path
+
+
+@pytest.fixture
+def robot_kol_bosluklu_stl(tmp_path) -> Path:
+    path = tmp_path / "robot_kol_bosluklu.stl"
+    make_robot_arm_mesh(gap=0.01).export(path)
+    return path
+
+
+def make_crumbs_mesh(n_small: int = 2999) -> trimesh.Trimesh:
+    """2 büyük küre (320 üçgen) + n_small ayrık küçük dörtyüzlü (4 üçgen): toplam 3001 parça."""
+    big1 = trimesh.creation.icosphere(subdivisions=2, radius=20)
+    big2 = trimesh.creation.icosphere(subdivisions=2, radius=10)
+    big2.apply_translation((60, 0, 0))
+    tet = trimesh.Trimesh(
+        vertices=[[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]],
+        faces=[[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+    )
+    side = int(np.ceil(n_small ** (1 / 3)))
+    idx = np.arange(n_small)
+    offsets = np.stack([idx % side, (idx // side) % side, idx // (side * side)], axis=1) * 3.0
+    offsets = offsets + np.array([0, 40, 0])
+    verts = (tet.vertices[None, :, :] + offsets[:, None, :]).reshape(-1, 3)
+    faces = (tet.faces[None, :, :] + (np.arange(n_small) * 4)[:, None, None]).reshape(-1, 3)
+    crumbs = trimesh.Trimesh(verts, faces, process=False)
+    return trimesh.util.concatenate([big1, big2, crumbs])
+
+
+@pytest.fixture(scope="session")
+def kirintili_stl(tmp_path_factory) -> Path:
+    path = tmp_path_factory.mktemp("kirinti") / "kirintili_3001.stl"
+    make_crumbs_mesh().export(path)
+    return path
+
+
+@pytest.fixture
+def metre_kutu_stl(tmp_path) -> Path:
+    """Metre cinsinden çizilmiş 20x30x50 mm kutu (en büyük boyut 0.05 < 1)."""
+    path = tmp_path / "metre_kutu.stl"
+    trimesh.creation.box(extents=(0.02, 0.03, 0.05)).export(path)
     return path

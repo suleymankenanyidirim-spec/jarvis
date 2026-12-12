@@ -13,6 +13,8 @@ from esp_twin import APP_ID
 from .agents.providers import DEFAULT_OLLAMA_URL, PROVIDERS
 from .agents.roles import AgentRole
 
+DEFAULT_SMALL_PART_FACES = 50
+
 
 @dataclass
 class AgentConfig:
@@ -43,12 +45,15 @@ def default_agent_configs() -> dict[AgentRole, AgentConfig]:
 class AppSettings:
     agents: dict[AgentRole, AgentConfig] = field(default_factory=default_agent_configs)
     ollama_base_url: str = DEFAULT_OLLAMA_URL
+    # Bu sayıdan az üçgenli parçalar listede tek satırda gruplanır (1 = gruplama yok)
+    small_part_faces: int = DEFAULT_SMALL_PART_FACES
 
     def to_dict(self) -> dict:
         return {
             "version": 1,
             "agents": {role.value: cfg.to_dict() for role, cfg in self.agents.items()},
             "ollama_base_url": self.ollama_base_url,
+            "small_part_faces": self.small_part_faces,
         }
 
     @classmethod
@@ -62,7 +67,10 @@ class AppSettings:
         url = data.get("ollama_base_url")
         if not isinstance(url, str) or not url.strip():
             url = DEFAULT_OLLAMA_URL
-        return cls(agents=agents, ollama_base_url=url.strip())
+        small = data.get("small_part_faces")
+        if not isinstance(small, int) or isinstance(small, bool) or small < 1:
+            small = DEFAULT_SMALL_PART_FACES
+        return cls(agents=agents, ollama_base_url=url.strip(), small_part_faces=small)
 
 
 def default_settings_path() -> Path:

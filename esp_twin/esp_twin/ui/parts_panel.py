@@ -1,4 +1,8 @@
-"""Parça listesi paneli."""
+"""Parça listesi paneli.
+
+`small_part_faces` üçgenden küçük parçalar, sayıları GROUP_MIN_COUNT'u aşarsa tek bir
+"Küçük parçalar (N)" satırında gruplanır; binlerce kırıntılı modellerde tablo böylece hızlı kalır.
+"""
 
 from __future__ import annotations
 
@@ -15,19 +19,27 @@ from PySide6.QtWidgets import (
 )
 
 from esp_twin.core.model_loader import Part
+from esp_twin.core.settings import DEFAULT_SMALL_PART_FACES
 
 from .viewer import part_color
 
 COLUMNS = ("Ad", "Üçgen", "Hacim (cm³)", "Boyut (mm)", "Kapalı")
+GROUP_COLOR = "#808080"
+# Küçük parçalar ancak bu sayıdan fazlaysa gruplanır. Az üçgenli ama gerçek parçalar
+# (ör. 12 üçgenlik kutular) birkaç tane olduğunda listede tek tek kalır.
+GROUP_MIN_COUNT = 20
 
 
 class PartsPanel(QWidget):
-    part_selected = Signal(object)  # int ya da None
-    visibility_changed = Signal(int, bool)
+    part_selected = Signal(object)  # list[int] ya da None
+    visibility_changed = Signal(object, bool)  # list[int], görünür mü
 
-    def __init__(self, parent: QWidget | None = None):
+    def __init__(self, parent: QWidget | None = None, small_part_faces: int = DEFAULT_SMALL_PART_FACES):
         super().__init__(parent)
+        self.small_part_faces = small_part_faces
         self._parts: list[Part] = []
+        self._rows: list[list[int]] = []  # satır → parça numaraları
+        self._row_of_part: dict[int, int] = {}
         self._updating = False
 
         self.summary = QLabel("Model yüklenmedi. Dosya → Aç (Ctrl+O)")
@@ -41,7 +53,6 @@ class PartsPanel(QWidget):
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        header.setStretchLastSection(True)
         self.table.itemSelectionChanged.connect(self._on_selection)
         self.table.itemChanged.connect(self._on_item_changed)
 
@@ -53,31 +64,60 @@ class PartsPanel(QWidget):
     def parts(self) -> list[Part]:
         return list(self._parts)
 
+    def preferred_width(self) -> int:
+        """Tüm sütunların (Kapalı dahil) sığacağı genişlik."""
+        cols = sum(
+            max(self.table.columnWidth(c), self.table.horizontalHeader().sectionSizeHint(c))
+            for c in range(self.table.columnCount())
+        )
+        frame = 2 * self.table.frameWidth() + self.table.verticalScrollBar().sizeHint().width()
+        margins = self.layout().contentsMargins()
+        return cols + frame + margins.left() + margins.right() + 4
+
     def set_parts(self, parts: list[Part], source_name: str = "") -> None:
         self._updating = True
         self._parts = list(parts)
-        self.table.setRowCount(len(parts))
-        for row, part in enumerate(parts):
-            name = QTableWidgetItem(part.name)
-            name.setFlags(name.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            name.setCheckState(Qt.CheckState.Checked)
-            name.setData(Qt.ItemDataRole.DecorationRole, QColor(part_color(part.index)))
-            name.setToolTip("Onay kutusu: görünür / gizli")
+        big = [p for p in parts if p.face_count >= self.small_part_faces]
+        small = [p for p in parts if p.face_count < self.small_part_faces]
+        if len(small) <= GROUP_MIN_COUNT:
+            big, small = list(parts), []
+        self._rows = [[p.index] for p in big] + ([[p.index for p in small]] if small else [])
+        self._row_of_part = {i: r for r, idx in enumerate(self._rows) for i in idx}
+
+        self.table.setUpdatesEnabled(False)
+        self.table.setRowCount(len(self._rows))
+        for row, part in enumerate(big):
             vol = part.volume_cm3
             x, y, z = part.extents_mm
-            cells = (
-                name,
-                _num_item(str(part.face_count)),
-                _num_item(f"{vol:.2f}" if vol is not None else "—"),
-                QTableWidgetItem(f"{x:.1f} × {y:.1f} × {z:.1f}"),
-                QTableWidgetItem("evet" if part.is_watertight else "hayır"),
+            self._set_row(row, part.name, part_color(part.index), str(part.face_count),
+                          f"{vol:.2f}" if vol is not None else "—",
+                          f"{x:.1f} × {y:.1f} × {z:.1f}",
+                          "evet" if part.is_watertight else "hayır")
+        if small:
+            faces = sum(p.face_count for p in small)
+            self._set_row(len(big), f"Küçük parçalar ({len(small)})", GROUP_COLOR, str(faces),
+                          "—", "—", "—")
+            self.table.item(len(big), 0).setToolTip(
+                f"{self.small_part_faces} üçgenden küçük parçalar. Onay kutusu hepsini gizler/gösterir."
             )
-            for col, item in enumerate(cells):
-                self.table.setItem(row, col, item)
+        self.table.setUpdatesEnabled(True)
         self._updating = False
 
         prefix = f"{source_name}: " if source_name else ""
         self.summary.setText(f"{prefix}{len(parts)} parça bulundu.")
+
+    def _set_row(self, row: int, name: str, color: str, *cells: str) -> None:
+        item = QTableWidgetItem(name)
+        item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+        item.setCheckState(Qt.CheckState.Checked)
+        item.setData(Qt.ItemDataRole.DecorationRole, QColor(color))
+        item.setToolTip("Onay kutusu: görünür / gizli")
+        self.table.setItem(row, 0, item)
+        for col, text in enumerate(cells, start=1):
+            cell = QTableWidgetItem(text)
+            if col in (1, 2):
+                cell.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            self.table.setItem(row, col, cell)
 
     def clear(self) -> None:
         self.set_parts([])
@@ -87,20 +127,21 @@ class PartsPanel(QWidget):
         if index is None:
             self.table.clearSelection()
         else:
-            self.table.selectRow(index)
+            self.table.selectRow(self._row_of_part[index])
 
     def _on_selection(self) -> None:
-        rows = {i.row() for i in self.table.selectedIndexes()}
-        self.part_selected.emit(self._parts[min(rows)].index if rows else None)
+        rows = sorted({i.row() for i in self.table.selectedIndexes()})
+        if not rows:
+            self.part_selected.emit(None)
+            return
+        item = self.table.item(rows[0], 0)
+        if item.checkState() != Qt.CheckState.Checked:
+            item.setCheckState(Qt.CheckState.Checked)  # gizli parça seçilince görünür olsun
+        self.part_selected.emit(list(self._rows[rows[0]]))
 
     def _on_item_changed(self, item: QTableWidgetItem) -> None:
         if self._updating or item.column() != 0:
             return
-        part = self._parts[item.row()]
-        self.visibility_changed.emit(part.index, item.checkState() == Qt.CheckState.Checked)
-
-
-def _num_item(text: str) -> QTableWidgetItem:
-    item = QTableWidgetItem(text)
-    item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-    return item
+        self.visibility_changed.emit(
+            list(self._rows[item.row()]), item.checkState() == Qt.CheckState.Checked
+        )

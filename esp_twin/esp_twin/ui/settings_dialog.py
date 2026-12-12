@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
+import threading
+
+import shiboken6
+from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -14,6 +17,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
@@ -24,23 +28,27 @@ from esp_twin.core.secrets import KeyStore, KeyStoreError
 from esp_twin.core.settings import AgentConfig, AppSettings, SettingsStore
 
 
-class _TestSignals(QObject):
-    finished = Signal(str, bool, str)  # rol, başarılı mı, mesaj
+class _Signals(QObject):
+    test_finished = Signal(str, bool, str)  # rol, başarılı mı, mesaj
+    ollama_models = Signal(object)  # list[str]
 
 
-class _ConnectionTest(QRunnable):
-    """Bağlantı testini arka planda yapar (litellm içe aktarma + ağ isteği yavaş)."""
+def _run_in_background(target, *args) -> threading.Thread:
+    """İşi daemon bir thread'de çalıştırır.
 
-    def __init__(self, role: AgentRole, cfg: AgentConfig, settings: AppSettings,
-                 keystore: KeyStore, api_key: str | None):
-        super().__init__()
-        self.signals = _TestSignals()
-        self._args = (role, cfg, settings, keystore, api_key)
+    QThreadPool kapanışta işlerin bitmesini bekliyordu (bağlantı testi 30 sn); daemon
+    thread uygulamanın kapanmasını engellemez.
+    """
+    thread = threading.Thread(target=target, args=args, daemon=True, name="esp-twin-bg")
+    thread.start()
+    return thread
 
-    def run(self) -> None:
-        role, cfg, settings, keystore, api_key = self._args
-        ok, msg = llm.test_connection(cfg, settings, keystore, api_key=api_key)
-        self.signals.finished.emit(role.value, ok, msg)
+
+def _safe_emit(signal, *args) -> None:
+    try:
+        signal.emit(*args)
+    except RuntimeError:
+        pass  # dialog silinmiş: sonucu sessizce bırak
 
 
 class SettingsDialog(QDialog):
@@ -53,7 +61,11 @@ class SettingsDialog(QDialog):
         self._store = store
         self._keystore = keystore
         self._ollama_models: list[str] = []
-        self._running_tests: list[_ConnectionTest] = []
+        self._threads: list[threading.Thread] = []
+        # Sinyal nesnesi dialoga bağlı: dialog silinince bağlantı da kopar
+        self._signals = _Signals(self)
+        self._signals.test_finished.connect(self._on_test_finished)
+        self._signals.ollama_models.connect(self._on_ollama_models)
 
         self.provider_boxes: dict[AgentRole, QComboBox] = {}
         self.model_boxes: dict[AgentRole, QComboBox] = {}
@@ -65,6 +77,8 @@ class SettingsDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addWidget(self._build_agents_group())
         layout.addWidget(self._build_keys_group())
+        layout.addWidget(self._build_local_group())
+        layout.addWidget(self._build_view_group())
 
         self.buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
@@ -151,17 +165,35 @@ class SettingsDialog(QDialog):
             self._refresh_key_status(p.id)
             row += 1
 
+        return box
+
+    def _build_local_group(self) -> QGroupBox:
+        box = QGroupBox("Yerel model")
+        grid = QGridLayout(box)
         self.ollama_url = QLineEdit(self._settings.ollama_base_url)
-        fetch = QPushButton("Modelleri getir")
-        fetch.setToolTip("Yerel Ollama sunucusundaki modelleri öneri listesine ekler")
-        fetch.clicked.connect(self.fetch_ollama_models)
+        self.ollama_fetch = QPushButton("Modelleri getir")
+        self.ollama_fetch.setToolTip("Yerel Ollama sunucusundaki modelleri öneri listesine ekler")
+        self.ollama_fetch.clicked.connect(self.fetch_ollama_models)
         self.ollama_status = QLabel("")
         url_row = QHBoxLayout()
         url_row.addWidget(self.ollama_url)
-        url_row.addWidget(fetch)
-        grid.addWidget(QLabel("Ollama adresi"), row, 0)
-        grid.addLayout(url_row, row, 1)
-        grid.addWidget(self.ollama_status, row, 2, 1, 2)
+        url_row.addWidget(self.ollama_fetch)
+        grid.addWidget(QLabel("Ollama adresi"), 0, 0)
+        grid.addLayout(url_row, 0, 1)
+        grid.addWidget(self.ollama_status, 0, 2)
+        return box
+
+    def _build_view_group(self) -> QGroupBox:
+        box = QGroupBox("Görünüm")
+        grid = QGridLayout(box)
+        self.small_part_spin = QSpinBox()
+        self.small_part_spin.setRange(1, 100000)
+        self.small_part_spin.setValue(self._settings.small_part_faces)
+        self.small_part_spin.setSuffix(" üçgen")
+        self.small_part_spin.setToolTip("Bundan az üçgenli parçalar listede tek satırda gruplanır (1 = gruplama yok)")
+        grid.addWidget(QLabel("Küçük parça sınırı"), 0, 0)
+        grid.addWidget(self.small_part_spin, 0, 1)
+        grid.setColumnStretch(2, 1)
         return box
 
     # ------------------------------------------------------------- yardımcılar
@@ -206,11 +238,21 @@ class SettingsDialog(QDialog):
             for role in AgentRole
         }
         url = self.ollama_url.text().strip() or self._settings.ollama_base_url
-        return AppSettings(agents=agents, ollama_base_url=url)
+        return AppSettings(agents=agents, ollama_base_url=url,
+                           small_part_faces=self.small_part_spin.value())
 
     def fetch_ollama_models(self) -> None:
-        models = llm.list_ollama_models(self.ollama_url.text().strip())
-        self._ollama_models = models
+        url = self.ollama_url.text().strip()
+        signal = self._signals.ollama_models
+        self.ollama_fetch.setEnabled(False)
+        self.ollama_status.setText("Aranıyor…")
+        self._threads.append(_run_in_background(lambda: _safe_emit(signal, llm.list_ollama_models(url))))
+
+    def _on_ollama_models(self, models: list[str]) -> None:
+        if not shiboken6.isValid(self):
+            return
+        self.ollama_fetch.setEnabled(True)
+        self._ollama_models = list(models)
         self.ollama_status.setText(
             f"{len(models)} model bulundu" if models else "Ollama'ya ulaşılamadı"
         )
@@ -227,20 +269,24 @@ class SettingsDialog(QDialog):
             return
         typed = self.key_edits.get(cfg.provider)
         api_key = typed.text().strip() if typed is not None and typed.text().strip() else None
-        task = _ConnectionTest(role, cfg, settings, self._keystore, api_key)
-        task.signals.finished.connect(self._on_test_finished)
-        self._running_tests.append(task)
+        signal = self._signals.test_finished
+
+        def work() -> None:
+            ok, msg = llm.test_connection(cfg, settings, self._keystore, api_key=api_key)
+            _safe_emit(signal, role.value, ok, msg)
+
         self.test_buttons[role].setEnabled(False)
         self.test_labels[role].setText("Deneniyor…")
-        QThreadPool.globalInstance().start(task)
+        self._threads.append(_run_in_background(work))
 
     def _on_test_finished(self, role_value: str, ok: bool, msg: str) -> None:
+        if not shiboken6.isValid(self):
+            return
         role = AgentRole(role_value)
         self.test_buttons[role].setEnabled(True)
         color = "#2e7d32" if ok else "#c62828"
         label = self.test_labels[role]
         label.setText(f'<span style="color:{color}">{"✓" if ok else "✗"}</span> {_escape(msg)}')
-        self._running_tests = [t for t in self._running_tests if t.signals is not self.sender()]
 
     # ------------------------------------------------------------------ kaydet
     def save_and_accept(self) -> None:
