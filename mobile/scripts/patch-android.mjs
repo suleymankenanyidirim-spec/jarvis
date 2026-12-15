@@ -13,6 +13,7 @@ export const GRADLE_PATH = "android/app/build.gradle";
 export const PERMISSIONS = [
   "android.permission.INTERNET",
   "android.permission.RECORD_AUDIO",
+  "android.permission.CAMERA",
   "android.permission.ACCESS_NETWORK_STATE",
   "android.permission.POST_NOTIFICATIONS",
 ];

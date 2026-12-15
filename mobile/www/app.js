@@ -1,4 +1,7 @@
-/* J.A.R.V.I.S. mobil — v2.0 (sade ekran)
+/* J.A.R.V.I.S. mobil — v3.2 (KÜRE ekranı + KAMERA modu; v2.0 sade ekranın tüm özellikleri korunur)
+ * v3.2: Claude Duet'te tasarlanan turkuaz HUD'lu tel kafes küre (orb.js) varsayılan görünüm oldu;
+ *       eski ÇEKİRDEK ve HALKA görünümleri çift dokunmayla hâlâ seçilebilir.
+ *       KAMERA modu (camera.js): HUD, gece görüşü, termal, tarama, nesne tanıma, QR, hareket + yapay zekâ görüş.
  * PC modu  : bilgisayardaki JARVIS'in /api uçlarına bağlanır (aynı beyin, hafıza, araçlar).
  * Bulut modu: Gemini / OpenAI / Claude'a doğrudan bağlanır (anahtar sadece bu cihazda saklanır).
  * Ekran: yalnızca seçili modun görseli (hud.js), durum kelimesi ve kısa altyazı.
@@ -13,7 +16,7 @@
  */
 (() => {
 "use strict";
-const APP_VERSION = "2.1.0";
+const APP_VERSION = "3.2.0";
 const STORE_KEY = "jarvis.mobile.v1";
 const $ = (id) => document.getElementById(id);
 const BK = window.JarvisBackend;
@@ -21,6 +24,7 @@ const ST = window.JarvisStream;
 const SY = window.JarvisSync;
 const UP = window.JarvisUpdates;
 const TN = window.JarvisTaskNotify;
+const CAM = window.JarvisCamera;
 const BUILD = window.JARVIS_BUILD || { versionCode: 0, versionName: "dev", repo: "" };
 
 const DEFAULT_MODELS = { gemini: "gemini-3.6-flash", openai: "gpt-5-mini", anthropic: "claude-sonnet-5-5" };
@@ -41,12 +45,13 @@ function load() {
     keys: {}, models: {}, webSearch: true,
     autoSpeak: true, pcVoice: true, handsFree: false, stream: true, helmetIp: "",
     messages: [], sessionId: "",
-    hudMode: "cekirdek", lowPower: false, hintsShown: 0,
+    hudMode: "kure", lowPower: false, hintsShown: 0, cam: {},
     taskNotify: true, taskSeen: null, lastUpdateCheck: 0, updateDismissed: "", syncError: "", lastSyncAt: 0,
   }, s);
   BK.migrateState(s);                 // v1.4 tek pcUrl -> pcUrls listesi
   SY.migrateSyncState(s);             // v1.6 telefon hafızası -> bekleyen eklemeler
   if (!ST.isValidSessionId(s.sessionId)) s.sessionId = ST.newSessionId();
+  if (!s.v32) { s.v32 = true; s.hudMode = "kure"; }   // v3.2: yeni küre ekranı bir kez varsayılan yapılır
   return s;
 }
 function save() {
@@ -104,9 +109,43 @@ const timeText = (ms) => ms ? new Date(ms).toLocaleString("tr-TR", { dateStyle: 
 // ------------------------------------------------------------------ ekran
 const STATE_WORD = { idle: "HAZIR", listening: "DİNLİYORUM", thinking: "DÜŞÜNÜYORUM", speaking: "KONUŞUYORUM" };
 const reactor = { mode: "idle" };   // eski ad korunuyor: aşağıdaki akış reactor.mode'u okuyor
+// v3.2: üç görünüm. KÜRE (orb.js, canvas 2D) ve ÇEKİRDEK / HALKA (hud.js, WebGL) ayrı tuvallerde çizilir;
+// görünmeyen tuval duraklatılır (pil). hud.js yalnızca ilk kez seçilince oluşturulur.
+const HUD_MODES = ["kure", "cekirdek", "halka"];
+const HUD_NAME = { kure: "KÜRE", cekirdek: "ÇEKİRDEK", halka: "HALKA" };
+function createHudMux() {
+  let orb = null, gl = null, levelFn = null, low = false, st = "idle";
+  try { orb = window.JarvisOrb ? window.JarvisOrb.create($("orb")) : null; } catch (e) { console.warn("Küre açılamadı:", e); }
+  const ensureGl = () => {
+    if (gl || !window.JarvisHud) return gl;
+    try { $("hud").hidden = false; gl = window.JarvisHud.create($("hud"), { mode: "cekirdek" }); gl.setLowPower(low); gl.setState(st); if (levelFn) gl.setLevelSource(levelFn); }
+    catch (e) { console.warn("HUD açılamadı:", e); gl = null; }
+    return gl;
+  };
+  const mux = {
+    mode: HUD_MODES.includes(state.hudMode) ? state.hudMode : "kure",
+    get renderer() { return mux.mode === "kure" ? "canvas" : (gl ? gl.renderer : "canvas"); },
+    setState(s) { st = s; if (orb) orb.setState(s); if (gl) gl.setState(s); },
+    setLowPower(on) { low = !!on; if (orb) orb.setLowPower(on); if (gl) gl.setLowPower(on); },
+    setLevelSource(fn) { levelFn = fn; if (orb) orb.setLevelSource(fn); if (gl) gl.setLevelSource(fn); },
+    setBrain(on, text) { if (orb) orb.setBrain(on, text); },
+    wake() { if (orb) orb.wake(); },
+    setPaused(p) { mux.paused = !!p; apply(); },
+    setMode(m) { if (!HUD_MODES.includes(m)) return; if (m !== "kure" && !ensureGl()) m = "kure"; if (m === "kure" && !orb) m = "cekirdek"; mux.mode = m; apply(); },
+    nextMode() { mux.setMode(HUD_MODES[(HUD_MODES.indexOf(mux.mode) + 1) % HUD_MODES.length]); return mux.mode; },
+  };
+  function apply() {
+    const k = mux.mode === "kure";
+    $("orb").hidden = !k; $("hud").hidden = k || !gl;
+    if (orb) orb.setPaused(!k || mux.paused);
+    if (gl) { if (!k) gl.setMode(mux.mode); gl.setPaused(k || mux.paused); }
+  }
+  if (!orb && !ensureGl()) return null;
+  mux.setMode(mux.mode);
+  return mux;
+}
 let hud = null;
-try { hud = window.JarvisHud ? window.JarvisHud.create($("hud"), { mode: state.hudMode }) : null; }
-catch (e) { console.warn("HUD açılamadı:", e); }
+try { hud = createHudMux(); } catch (e) { console.warn("Ekran açılamadı:", e); }
 let flashTimer = null;
 function setState(mode, label) {
   reactor.mode = mode;
@@ -123,7 +162,7 @@ function flashState(text) {
 function setHudMode(mode) {
   if (!hud) return;
   hud.setMode(mode); state.hudMode = hud.mode; save();
-  flashState(hud.mode === "halka" ? "HALKA" : "ÇEKİRDEK");
+  flashState(HUD_NAME[hud.mode] || hud.mode);
   document.querySelectorAll("#hudSeg button").forEach((b) => b.classList.toggle("on", b.dataset.hud === state.hudMode));
 }
 // Pil tasarrufu: elle açılabilir; ayrıca pil %20'nin altında ve şarjda değilse kendiliğinden 30 FPS.
@@ -242,6 +281,7 @@ let backendCache = { at: 0, value: null, why: "", limited: false };
 function setLink(kind, text) {
   $("linkDot").className = "dot " + kind;
   $("linkText").textContent = text;
+  if (hud) hud.setBrain(kind === "pc" || kind === "cloud", kind === "pc" ? "PC" : kind === "cloud" ? "BULUT" : "");
 }
 /** Tek adresi dener: /api/status. Dönüş {ok, data} ya da {ok:false, why, auth?, locked?}. */
 async function pingPc(url) {
@@ -482,6 +522,62 @@ async function askCloud() {
   res.via = "BULUT · " + model();
   return res;
 }
+// ------------------------------------------------- v3.2 görüş (kamera karesi)
+function visionPrompt() {
+  return systemPrompt() + `
+ŞU AN KAMERA MODUNDASIN: kullanıcı telefon kamerasından bir kare gönderdi ve onunla ilgili soru sordu.
+- Gördüğünü Türkçe, kısa ve sesli okunabilir anlat (en fazla 4 cümle; yazı okuma isteniyorsa yazıyı eksiksiz ver).
+- Kişileri yüzünden kim olduklarını söyleyerek tanımlamaya çalışma; emin olmadığın ayrıntıyı uydurma.`;
+}
+const visionProviders = {
+  async gemini(q, b64) {
+    const body = { systemInstruction: { parts: [{ text: visionPrompt() }] },
+      contents: [{ role: "user", parts: [{ inline_data: { mime_type: "image/jpeg", data: b64 } }, { text: q }] }] };
+    const r = await fetchT(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model())}:generateContent`,
+      { method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": key() }, body: JSON.stringify(body) }, 90000);
+    const d = await jsonOrThrow(r);
+    const c = (d.candidates || [])[0] || {};
+    return ((c.content && c.content.parts) || []).filter((p) => p.text && !p.thought).map((p) => p.text).join("");
+  },
+  async openai(q, b64) {
+    const body = { model: model(), instructions: visionPrompt(), input: [{ role: "user", content: [
+      { type: "input_text", text: q }, { type: "input_image", image_url: "data:image/jpeg;base64," + b64 }] }] };
+    const r = await fetchT("https://api.openai.com/v1/responses", { method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + key() }, body: JSON.stringify(body) }, 120000);
+    const d = await jsonOrThrow(r);
+    let text = "";
+    (d.output || []).forEach((o) => (o.content || []).forEach((c) => { if (c.type === "output_text") text += c.text || ""; }));
+    return text || d.output_text || "";
+  },
+  async anthropic(q, b64) {
+    const body = { model: model(), max_tokens: 1024, system: visionPrompt(), messages: [{ role: "user", content: [
+      { type: "image", source: { type: "base64", media_type: "image/jpeg", data: b64 } }, { type: "text", text: q }] }] };
+    const r = await fetchT("https://api.anthropic.com/v1/messages", { method: "POST", headers: {
+      "Content-Type": "application/json", "x-api-key": key(), "anthropic-version": "2023-06-01",
+      "anthropic-dangerous-direct-browser-access": "true" }, body: JSON.stringify(body) }, 120000);
+    const d = await jsonOrThrow(r);
+    return (d.content || []).filter((b) => b.type === "text").map((b) => b.text).join("");
+  },
+};
+/** Kameradan gelen kareyi seçili bulut beynine sorar, cevabı sohbete yazar ve okur. */
+async function askVision(question, b64) {
+  const shown = question.replace(/\n\(Yerel tanıma:[^)]*\)$/, "");
+  if (!key()) {
+    const msg = "Görüntüyü yorumlamak için Ayarlar → Bulut Beyni'nden bir API anahtarı girin (Gemini ücretsiz). Kameranın diğer modları anahtarsız çalışır.";
+    speak("Görüntü analizi için bulut anahtarı gerekiyor efendim.");
+    throw new Error(msg);
+  }
+  stopSpeaking(); setState("thinking");
+  try {
+    const text = (await visionProviders[state.provider](question, b64)).trim();
+    if (!text) throw new Error("Boş cevap");
+    addMessage("user", "[Kamera] " + shown, { queue: true });
+    addMessage("assistant", text, { via: "GÖRÜŞ · " + model(), queue: true });
+    speak(text, "cloud");
+    return plain(text);
+  } catch (e) { setState("idle"); throw e; }
+}
+
 async function listModels() {
   const out = $("provHint"); out.textContent = "Modeller getiriliyor…";
   try {
@@ -543,6 +639,11 @@ async function send(text) {
   busy = true; $("input").value = ""; autoGrow();
   closeComposer();
   stopSpeaking();
+  heard(text);
+  if (cam && CAM) {
+    const cc = CAM.parseCameraCommand(text, cam.isOpen());
+    if (cc) { busy = false; camText(text, cc); return; }
+  }
   if (isCreatorQuestion(text)) {
     addMessage("user", text);
     addMessage("assistant", CREATOR_ANSWER, { via: "JARVIS" }); speak(CREATOR_ANSWER); subtitle(CREATOR_ANSWER);
@@ -607,6 +708,41 @@ async function send(text) {
     subtitle("Hata: " + e.message, { hold: false, min: 4500 });
     setState("idle");
   } finally { busy = false; }
+}
+
+// ------------------------------------------------------------ v3.2 kamera
+let cam = null;
+const CAM_SAY = { open: "Kamera açık efendim.", close: "Kamera kapatıldı.", photo: "Fotoğraf çekildi.", rec: "Kayıt başladı.",
+  stoprec: "Kayıt durduruldu.", flip: "Kamera çevrildi." };
+function setupCamera() {
+  if (!CAM || !$("cam")) { $("camBtn").hidden = true; return; }
+  const probe = () => getComputedStyle($("safeProbe"));
+  cam = CAM.create({
+    ask: askVision,
+    say: (t) => speak(t),
+    note: (t) => sysNote(t),
+    log: (t) => bubble("sys", t),
+    listen: () => { unlockAudio(); listen(); },
+    isSpeaking: () => reactor.mode === "speaking",
+    lowPower: () => !!(state.lowPower || batteryLow),
+    safeTop: () => parseFloat(probe().paddingTop) || 0,
+    safeBottom: () => parseFloat(probe().paddingBottom) || 0,
+    store: { get: () => state.cam, set: (v) => { state.cam = v; save(); } },
+    onOpen: () => { if (hud) hud.setPaused(true); closeComposer(); document.body.classList.add("cam-open"); },
+    onClose: () => { if (hud) hud.setPaused(false); document.body.classList.remove("cam-open"); },
+  });
+}
+function openCamera(mode) {
+  if (!cam) { sysNote("Kamera modu bu cihazda açılamadı."); return; }
+  unlockAudio(); closeSettings(); cam.open(mode);
+}
+/** Kamera komutu ya da kamera açıkken sorulan soru. */
+function camText(text, cc) {
+  cc = cc || CAM.parseCameraCommand(text, cam.isOpen());
+  if (!cc) { send(text); return; }
+  if (cc.action === "mode" || (cc.action === "open" && cc.mode)) speak((CAM.MODE_NAME[cc.mode] || "Kamera") + " modu.");
+  else if (CAM_SAY[cc.action] && !(cc.action === "open" && cam.isOpen())) speak(CAM_SAY[cc.action]);
+  cam.handle(cc);
 }
 
 // -------------------------------------------------------------- ses: TTS
@@ -725,6 +861,18 @@ const speechStream = {
 };
 
 // ------------------------------------------------------- ses: tanıma
+/** v3.2: duyulan metin küreye yakın, canlı görünür. */
+function heard(text) {
+  const el = $("heard"); if (!el) return;
+  el.textContent = String(text || "").trim();
+  el.classList.toggle("on", !!el.textContent);
+  clearTimeout(heard.t); if (el.textContent) heard.t = setTimeout(() => el.classList.remove("on"), 6000);
+}
+/** Ses tanımanın sonucu: kamera açıksa kameraya (komut ya da görüntü sorusu), değilse sohbete. */
+function deliver(text) {
+  if (cam && cam.isOpen()) { heard(""); camText(text); return; }
+  send(text);
+}
 let recog = null, listening = false;
 async function listen() {
   if (listening) return stopListening();
@@ -741,7 +889,7 @@ async function listen() {
         prompt: "JARVIS dinliyor…" });
       micOn(false);
       const t = res && res.matches && res.matches[0];
-      if (t) send(t); else setState("idle");
+      if (t) deliver(t); else setState("idle");
     } catch (e) { micOn(false); setState("idle"); sysNote("Ses tanıma: " + (e.message || e)); }
     return;
   }
@@ -756,9 +904,10 @@ async function listen() {
       if (e.results[i].isFinal) finalText += e.results[i][0].transcript; else interim += e.results[i][0].transcript;
     }
     $("input").value = finalText + interim; autoGrow();
+    heard(finalText + interim);
   };
   recog.onerror = (e) => { if (e.error !== "no-speech" && e.error !== "aborted") sysNote("Ses tanıma hatası: " + e.error); };
-  recog.onend = () => { micOn(false); recog = null; const t = finalText || $("input").value; if (t.trim()) send(t); else setState("idle"); };
+  recog.onend = () => { micOn(false); recog = null; const t = finalText || $("input").value; if (t.trim()) deliver(t); else { heard(""); setState("idle"); } };
   micOn(true);
   try { recog.start(); } catch (e) { micOn(false); }
 }
@@ -1040,7 +1189,7 @@ function renderSettings() {
   document.querySelectorAll("#hudSeg button").forEach((b) => b.classList.toggle("on", b.dataset.hud === state.hudMode));
   $("lowPower").checked = !!state.lowPower;
   $("hudInfo").textContent = "Çizim: " + (hud ? (hud.renderer === "webgl" ? "WebGL" : "Canvas 2D") : "kapalı") +
-    (batteryLow && !state.lowPower ? " · pil düşük, 30 FPS" : "") + " · Ana ekranda çift dokunarak da mod değişir.";
+    (batteryLow && !state.lowPower ? " · pil düşük, 30 FPS" : "") + " · Ana ekranda çift dokunarak da görünüm değişir (KÜRE → ÇEKİRDEK → HALKA).";
   document.querySelectorAll("#modeSeg button").forEach((b) => b.classList.toggle("on", b.dataset.mode === state.mode));
   document.querySelectorAll("#provSeg button").forEach((b) => b.classList.toggle("on", b.dataset.prov === state.provider));
   $("pcUrls").value = state.pcUrls.join("\n"); $("pcToken").value = state.pcToken;
@@ -1156,7 +1305,7 @@ function closeComposer() {
   c.classList.remove("open"); c.setAttribute("aria-hidden", "true"); $("input").blur();
 }
 const settingsOpen = () => !$("settings").hidden;
-const SECTION = { tasks: "taskList", helmet: "helmetOut", memory: "memPanel", knowledge: "kbPanel", settings: null, chat: "log" };
+const SECTION = { camera: "camPanel", tasks: "taskList", helmet: "helmetOut", memory: "memPanel", knowledge: "kbPanel", settings: null, chat: "log" };
 function openSettings(view) {
   closeComposer(); renderSettings(); refreshTasks(); kbRefresh();
   const o = $("settings"); o.hidden = false; requestAnimationFrame(() => o.classList.add("open"));
@@ -1188,6 +1337,7 @@ function bindGestures() {
     const dx = e.clientX - start.x, dy = e.clientY - start.y;
     if (Math.hypot(dx, dy) > 14) clearTimeout(longT);
     if (dy < -60 && Math.abs(dy) > Math.abs(dx) * 1.3) { consumed = true; openComposer(); }   // yukarı kaydır = yaz
+    else if (dy > 80 && Math.abs(dy) > Math.abs(dx) * 1.3 && !composerOpen()) { consumed = true; openCamera(); }   // aşağı kaydır = kamera
   });
   const end = (e) => {
     if (!start || e.pointerId !== start.id) return;
@@ -1228,6 +1378,8 @@ function bindUi() {
     else if (e.key === "Escape") { e.stopPropagation(); closeComposer(); }
   });
   $("mic").onclick = tapTalk;
+  $("camBtn").onclick = () => openCamera();
+  $("camOpenBtn").onclick = () => openCamera();
   bindGestures();
   $("settingsClose").onclick = closeSettings;
   $("linkPill").onclick = () => resolveBackend(true);
@@ -1238,9 +1390,10 @@ function bindUi() {
   document.addEventListener("keydown", (e) => {
     const typing = /^(INPUT|TEXTAREA|SELECT)$/.test((e.target && e.target.tagName) || "");
     if (e.key === "Escape") { if (settingsOpen()) closeSettings(); else if (composerOpen()) closeComposer(); else openSettings(); return; }
-    if (typing || settingsOpen()) return;
+    if (typing || settingsOpen() || (cam && cam.isOpen())) return;
     if (e.key === "t" || e.key === "T") { e.preventDefault(); openComposer(); }
     else if (e.key === "m" || e.key === "M") { if (hud) setHudMode(hud.nextMode()); }
+    else if (e.key === "k" || e.key === "K") { e.preventDefault(); openCamera(); }
     else if (e.key === " " && !e.repeat) { e.preventDefault(); tapTalk(); }
   });
 }
@@ -1331,12 +1484,14 @@ async function readLink() {
 }
 
 async function init() {
+  setupCamera();
   bindUi(); bindSettings(); bindKnowledge(); bindNotifications(); renderHistory();
   setState("idle");
   const q = await readLink();
   if (q.get("view")) openSettings(q.get("view"));     // eski kısayollar (?view=settings/tasks/helmet) ayar katmanını açar
   const b = await resolveBackend(true);
   if (q.get("action") === "listen") setTimeout(listen, 400);
+  if (q.get("action") === "camera") setTimeout(() => openCamera(q.get("mode") || undefined), 300);
   if (b === "none" && !state.messages.length) {
     sysNote((backendCache.why && state.pcUrls.length ? backendCache.why + ". " : "") +
       "Başlamak için ekrana uzun basıp Ayarlar'dan PC ile eşleşin (eşleşme kodu) ya da bir bulut API anahtarı girin.");

@@ -11,6 +11,36 @@ tests/     → Motorun kendi testleri
 .github/   → GitHub otomatik derleme: testler, APK, PC paketi, GitHub Pages
 ```
 
+## v3.2 — KÜRE ekranı + KAMERA modu (web sitesi)
+
+Web adresi: **https://suleymankenanyidirim-spec.github.io/jarvis/** (telefonda ve bilgisayarda açılır,
+"Ana ekrana ekle" / "Uygulamayı yükle" ile uygulama gibi kurulur, internet yokken de açılır).
+Bilgisayarda kısayol: depo kökündeki `JARVIS_WEB.bat` sitenin uygulama penceresini açar.
+
+- **KÜRE ekranı** (Claude Duet tasarımı): turkuaz HUD'lu tel kafes küre; radar, dalga, SES/İŞLEM/BEYİN
+  kadranları, ekolayzer, tel kafes arazi. Çift dokunma: KÜRE → ÇEKİRDEK → HALKA (eski görünümler duruyor).
+- **Eski sürümlerin tüm özellikleri** aynen: PC/BULUT/OTOMATİK mod, eşleşme kodu, Tailscale adresleri,
+  akışlı cevap + cümle cümle okuma, hafıza eşitleme, bilgi deposu, kask kontrolü, arka plan görevleri +
+  bildirim, APK güncelleme şeridi, yedek al/yükle, eller serbest mod.
+- **KAMERA modu** — ana ekranda aşağı kaydır, sağ alttaki kamera düğmesi, klavyede `K`, ya da sesle
+  "kamerayı aç". 7 mod (sola/sağa kaydırarak geçilir):
+  | Mod | Ne yapar |
+  |---|---|
+  | HUD | Normal görüntü + nişangâh, pusula şeridi, ufuk/eğim çizgisi, saat |
+  | GECE | Gece görüşü: otomatik kazanç, yeşil fosfor, tarama çizgileri |
+  | TERMAL | Parlaklıktan termal renk efekti + en sıcak (parlak) bölge (gerçek ısı ölçmez) |
+  | TARAMA | Hologram / kenar algılama, tarayan çizgi |
+  | TANIMA | Yerel nesne tanıma (80 nesne, Türkçe etiket) + yüz bulma; yeni nesneleri sesli söyler |
+  | QR | QR / barkod okuyucu: bağlantıyı aç, kopyala |
+  | HAREKET | Nöbet modu: hareket olunca titreşim + bip, isteğe bağlı otomatik fotoğraf |
+  Her modda: ön/arka kamera, fener, yakınlaştırma (iki parmak + kaydırıcı), fotoğraf (çift dokun),
+  video kaydı, **NE GÖRÜYORSUN?**, **YAZIYI OKU** ve **SOR** (kameraya sesli soru) — bu üçü kareyi
+  Bulut Beyni'ne (Gemini ücretsiz / OpenAI / Claude) gönderir, cevabı sesli okur.
+  Sesli komutlar: "gece görüşü", "termal", "nesne tanıma", "qr oku", "nöbet modu", "fotoğraf çek",
+  "video çek", "kaydı durdur", "feneri aç", "ön kamera", "ne görüyorsun", "kamerayı kapat".
+- Kamera tarayıcıda yalnızca **https** üzerinden çalışır (GitHub Pages bunu sağlar). TANIMA ve (eski
+  tarayıcılarda) QR ilk kullanımda internetten küçük bir model indirir.
+
 ## Telefon uygulaması nasıl çalışır?
 
 | Mod | Ne zaman | Ne yapar |
