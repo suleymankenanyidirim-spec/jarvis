@@ -111,6 +111,16 @@ class BackgroundTaskManager:
         self.executor.submit(runner)
         return task_id
 
+    def add_finished(self, title, result, kind=""):
+        """v3.5: bitmiş kayıt (zamanlayıcı, hatırlatma). Telefon bunu mevcut "görev bitti" bildirimiyle gösterir."""
+        task_id, now = uuid.uuid4().hex[:8], self._now()
+        with self.lock:
+            self.tasks[task_id] = {"id": task_id, "title": title, "status": "completed", "created_at": now,
+                                   "started_at": now, "finished_at": now, "result": str(result or ""), "error": "",
+                                   "progress": 100, "kind": kind}
+            self._save()
+        return task_id
+
     def set_progress(self, task_id, current_step, total_steps=None, status="running", note=""):
         total = total_steps if total_steps is not None else self.tasks.get(task_id, {}).get("total_steps", 0)
         progress = int((current_step / total) * 100) if total else 0

@@ -55,6 +55,10 @@
       return { id: notificationId(task.id), title: "JARVIS görevi başarısız",
         body: name + (task.error ? " — " + shorten(task.error, 120) : "") };
     }
+    if (task.kind === "hatirlatma") {          // v3.5: süresi dolan zamanlayıcı / hatırlatma
+      return { id: notificationId(task.id), title: "JARVIS hatırlatıyor",
+        body: shorten((detail && detail.result) || name, 180) };
+    }
     const result = detail && detail.result ? " — " + shorten(detail.result, 140) : "";
     return { id: notificationId(task.id), title: "JARVIS görevi bitti", body: name + result };
   }

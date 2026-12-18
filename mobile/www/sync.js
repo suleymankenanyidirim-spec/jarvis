@@ -51,6 +51,14 @@
 
   const deletedIds = (s) => new Set(s.pending.memories.filter((o) => o.op === "del").map((o) => o.id));
 
+  /** PC'den gelen kayıt. kind / source v3.3'te geldi; eski PC sürümü göndermezse alan hiç eklenmez. */
+  function pcMemory(m) {
+    const out = { id: m.id, content: m.content, created_at: m.created_at };
+    if (m.kind) out.kind = m.kind;
+    if (m.source) out.source = m.source;
+    return out;
+  }
+
   /**
    * Ekranda / sistem isteminde kullanılacak hafıza listesi:
    * önce bekleyen eklemeler (en yeni önce), sonra silinmesi beklenmeyen PC kayıtları.
@@ -61,7 +69,7 @@
     const adds = s.pending.memories.filter((o) => o.op === "add").slice().reverse()
       .map((o) => ({ key: o.client_id, text: o.text, pending: true }));
     const pc = s.pcMemories.filter((m) => !dels.has(m.id))
-      .map((m) => ({ key: "pc:" + m.id, id: m.id, text: m.content, pending: false }));
+      .map((m) => ({ key: "pc:" + m.id, id: m.id, text: m.content, pending: false, auto: m.source === "otomatik", kind: m.kind || "" }));
     return adds.concat(pc);
   }
 
@@ -188,7 +196,7 @@
     }
     const fresh = await api.getMemories();
     if (fresh && Array.isArray(fresh.memories)) {
-      s.pcMemories = fresh.memories.map((m) => ({ id: m.id, content: m.content, created_at: m.created_at }));
+      s.pcMemories = fresh.memories.map(pcMemory);
       s.pcMemoriesAt = now || Date.now();
       done();
     }
@@ -206,7 +214,7 @@
   }
 
   return {
-    normalize, trLower, newClientId, migrateSyncState, effectiveMemories, queueMemory, queueForget,
+    normalize, trLower, newClientId, migrateSyncState, pcMemory, effectiveMemories, queueMemory, queueForget,
     removeEffective, editEffective, queueMessage, pendingCount, hasPending, promptMemories,
     syncPending, syncSummary,
   };

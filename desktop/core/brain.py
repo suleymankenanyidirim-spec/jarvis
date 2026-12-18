@@ -1,14 +1,16 @@
 import json
 import re
 import threading
+from contextlib import contextmanager
 
 import requests
 
 from config import OLLAMA_URL, MODEL, SYSTEM_PROMPT
-from core import visuals
+from core import calculator, claude, devices, sight, embedder, memory_keeper, router, spending, visuals
 from core.memory import VALID_SOURCES, MemoryStore
 from core.visuals import extract_location, info_topic, is_info_question, is_weather_question
 from core.tools import PHONE_BLOCKED_BY_DEFAULT, TOOL_NAMES, TOOLS, ToolManager
+from core import tool_registry
 from core.background import BackgroundTaskManager
 from core.council import AICouncil
 from core.planner import TaskPlanner
@@ -69,6 +71,7 @@ TOOL_GROUPS = (
     (r"kask|helmet|maske", ("helmet_control",)),
     (r"görev|arka plan|araştır|rapor|planla|uzun süre",
      ("run_background_task", "list_background_tasks", "get_background_task", "start_planned_task")),
+    (r"dosya\w*|belge|pdf|rapor", ("open_file",)),
     (r"konsey|uzman|danış", ("council_consult",)),
     (r"güncelle", ("stage_self_update",)),
     (r"hava\s*(durum|nasıl)|kaç\s*derece|yağmur|\bkar\s*yağ|sıcaklık", ("get_weather",)),
@@ -84,16 +87,18 @@ def _fold(text):
 
 def select_tools(text):
     """Mesajın konusuna göre gönderilecek araçlar; belirli bir konu yoksa None (hepsi)."""
-    if not _cfg("OLLAMA_TOOL_SELECTION", True):
+    if not _cfg("OLLAMA_TOOL_SELECTION", True) or not _cfg("TOOL_FILTER", True):
         return None
     low = _fold(text)
     picked = set()
     for pattern, names in TOOL_GROUPS:
         if re.search(pattern, low):
             picked.update(names)
+    # v3.2: kamera hattının araçları (kamera, ekran, hatırlatıcı, medya, beyin…) core/tool_registry.py'de
+    picked.update(tool_registry.matching(text))
     if not picked:
         return None
-    return frozenset(picked | set(CORE_TOOLS))
+    return frozenset(picked | set(CORE_TOOLS) | set(tool_registry.CORE))
 
 
 def combine_tools(selected, allowed):
@@ -140,6 +145,11 @@ _QUESTION_RE = re.compile(r"\?\s*$|\b(nedir|kimdir|ne zaman|nerede|nereden|kaç|
                           r"kim|ne demek|anlamı|tarihi|fiyatı|hakkında|bilgi ver|anlat)\b")
 
 
+# v3.4: "bu ay ne kadar harcadım" doğrudan get_spending'e gider (küçük model aracı kaçırabiliyor)
+_SPENDING_RE = re.compile(r"(?:bu ay|claude|haiku|sonnet|bulut|api).*(?:ne kadar|kaç)\b.*harca"
+                          r"|(?:ne kadar|kaç)\b.*harca.*(?:bu ay|claude|haiku|sonnet|bulut)"
+                          r"|(?:bu ayki|claude|bulut)\s+harcama")
+
 _HELMET_RE = re.compile(r"\bkask\w*\s+(?:\w+\s+){0,2}?(aç|kapat|durum|açık\s*mı|kapalı\s*mı)"
                         r"|\b(aç|kapat)\w*\s+kask")
 
@@ -149,12 +159,30 @@ def creator_answer():
                 "Slov Studio — Made in Türkiye. Süleyman Kenan Yıldırım tarafından yapılmıştır.")
 
 
+class LocalModelError(ConnectionError):
+    """Yerel modele ulaşılamadı; mesajı kullanıcıya gösterilebilir."""
+
+
+def local_error(exc):
+    """Ollama hatası -> kullanıcının ne yapacağını anlayacağı Türkçe cümle."""
+    name = type(exc).__name__
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    if status == 404:
+        return f"Yerel model yüklü değil. Komut satırında şunu çalıştır: ollama pull {MODEL}"
+    if "Timeout" in name and name != "ConnectTimeout":
+        return "Yerel model zamanında cevap vermedi. Biraz sonra tekrar dene."
+    if name in ("ConnectionError", "ConnectTimeout", "ConnectionRefusedError"):
+        return "Yerel model çalışmıyor: Ollama kapalı görünüyor. Ollama'yı açıp tekrar dene."
+    return ""
+
+
 class JarvisBrain:
     def __init__(self):
         # v2.2: config.MEMORY_DB artık gerçekten kullanılıyor (göreli yol main.py'nin klasörüne göre)
         # v2.4: MEMORY_STEMMING=False -> hafıza araması v2.3'teki gibi yalnızca alt-dizi eşlemesi
         self.memory = MemoryStore(_cfg("MEMORY_DB", "data/jarvis_memory.db"),
                                   stemming=_cfg("MEMORY_STEMMING", True))
+        self.memory.use_embedder(embedder.from_config(_cfg))      # v3.3: bge-m3 ile anlam araması
         self.tools = ToolManager(self.memory)
         self.tasks = BackgroundTaskManager(
             max_workers=_cfg("BACKGROUND_MAX_WORKERS", 3),
@@ -164,6 +192,8 @@ class JarvisBrain:
         self.council = AICouncil(self._local_chat_text)
         self.planner = TaskPlanner(self._local_chat_text, max_steps=_cfg("PLANNER_MAX_STEPS", 7))
         self._init_ollama_lock()
+        # v3.3: otomatik çıkarım, günlük olay özeti, haftalık profil (yalnızca yerel model; main.py başlatır)
+        self.keeper = memory_keeper.from_config(self.memory, self._keeper_ask, _cfg)
         # v2.8: bilgi deposu (D:/JARVIS_Bilgi). Soru önce burada aranır, yoksa internete bakılır.
         from core.knowledge import from_config
         self.knowledge = from_config(_cfg)
@@ -201,6 +231,141 @@ class JarvisBrain:
             raise RuntimeError(f"Model meşgul: {timeout:g} saniyedir başka bir isteğin bitmesi bekleniyor. "
                                "Biraz sonra tekrar deneyin.")
 
+    # ------------------------------------------------------------ bulut beyin (v2.8 kamera hattı)
+    @staticmethod
+    def _cloud():
+        """Ayarlardan seçilmiş ve anahtarı olan bulut beyin (anthropic / openai / gemini) ya da None."""
+        import os
+        if os.environ.get("JARVIS_NO_CLOUD"):          # testler gerçek API'ye gitmesin
+            return None
+        try:
+            from core import providers
+            prov = providers.brain_provider()
+            # v3.4: aylık sınır dolduysa elle seçilmiş bulut beyin de bekler, her şey yerelde kalır
+            if prov != "ollama" and providers.has_key(prov) and not spending.blocked():
+                return prov
+        except Exception:
+            pass
+        return None
+
+    @staticmethod
+    def _cloud_chat(prov, messages, allowed_tools=None):
+        from core import providers
+        message = providers.chat(prov, messages, filter_tools(allowed_tools))
+        if message.get("content"):
+            message["content"] = strip_think(message["content"])
+        message.setdefault("model", providers.LABEL.get(prov, prov))
+        return message
+
+    # ------------------------------------------------------------ akıllı model seçimi (v3.4)
+    def _ctx(self):
+        ctx = getattr(self, "_tool_ctx", None)
+        if ctx is None:
+            ctx = self._tool_ctx = threading.local()
+        return ctx
+
+    @contextmanager
+    def _routing(self, route):
+        """Bu iş parçacığındaki model çağrıları `route` ile yapılır (iç içe çağrıda eskisi geri gelir)."""
+        ctx = self._ctx()
+        previous = getattr(ctx, "route", None)
+        ctx.route = route
+        try:
+            yield route
+        finally:
+            ctx.route = previous
+
+    def _route(self):
+        return getattr(self._ctx(), "route", None)
+
+    def answered_by(self):
+        """Bu iş parçacığındaki son cevabı veren model: YEREL / HAIKU / SONNET / …; hazır cevapsa ""."""
+        return getattr(self._ctx(), "model", "")
+
+    def _answered(self, message):
+        self._ctx().model = message.pop("model", "") or "YEREL"
+        return message
+
+    def _ask_claude(self, messages):
+        """Yol Claude'a çıkıyorsa cevabı; çıkmıyorsa ya da Claude cevap veremediyse None (yerel model sürer)."""
+        route = self._route()
+        if route is None or not route.level:
+            return None
+        try:
+            # Araç listesi konuya göre daraltılmaz: sabit liste önbellekten %90+ ucuza okunur
+            message = claude.chat(route.level, messages, filter_tools(route.allowed))
+        except Exception as exc:
+            print("[BEYİN] Claude cevap veremedi, yerel modele dönülüyor:", exc)
+            route.fail(exc if isinstance(exc, (claude.ClaudeError, spending.BrokenLedger)) else "beklenmeyen hata")
+            return None
+        route.answered = True
+        return self._answered(message)
+
+    def _local_messages(self, messages):
+        """Ollama'ya giden mesajlar: Claude'a özel alanlar çıkar, gerekiyorsa "emin değilim" kuralı eklenir."""
+        out = [{k: v for k, v in m.items() if k != "_claude"} if "_claude" in m else m for m in messages]
+        route = self._route()
+        if route is not None and route.hint:
+            out.insert(1, {"role": "system", "content": router.UNCERTAIN_HINT})
+        return out
+
+    def _escalate(self, message):
+        """Yerel model emin değilse aynı soru (araç sonuçlarıyla birlikte) Haiku'ya sorulur."""
+        route = self._route()
+        if route is None or not route.hint or message.get("tool_calls") or \
+                not router.is_uncertain(message.get("content")):
+            return False
+        route.hint = False
+        route.level = router.HAIKU
+        return True
+
+    def _local_failed(self, exc):
+        """Yerel model de cevap veremedi: iki nedeni birlikte anlatan hata."""
+        text = local_error(exc)
+        if not text:
+            return exc
+        route = self._route()
+        if route is not None and route.failure:
+            text += f" (Claude da kullanılamadı: {route.failure}.)"
+        elif _cfg("ROUTER_ENABLED", True) and not claude.unavailable():
+            text += " İstersen bu arada soruna \"Haiku'ya sor\" diye başla."
+        return LocalModelError(text)
+
+    def plain_chat(self, prompt, schema=None, system=None, timeout=180):
+        """Araçsız tek soru-cevap (öğrenme döngüsü için). schema verilirse Ollama JSON şemasına uyar."""
+        msgs = [{"role": "system", "content": system or "Kısa, doğru ve Türkçe cevap ver."},
+                {"role": "user", "content": prompt}]
+        prov = self._cloud()
+        if prov:
+            try:
+                return (self._cloud_chat(prov, msgs, frozenset()).get("content") or "").strip()
+            except Exception as exc:
+                print("[BEYİN] bulut düz sohbet hatası, Ollama'ya dönülüyor:", exc)
+        return self._plain_local(msgs, schema, timeout)
+
+    def _keeper_ask(self, prompt, schema=None):
+        """Hafıza bakımı: yalnızca yerel model; o an bir konuşma sürüyorsa beklemez, None döner."""
+        return self._plain_local([{"role": "system", "content": "Kısa, doğru ve Türkçe cevap ver."},
+                                  {"role": "user", "content": prompt}], schema, 180, wait=False)
+
+    def _plain_local(self, msgs, schema, timeout, wait=True):
+        payload = {"model": MODEL, "messages": msgs, "stream": False, "think": False, "keep_alive": "10m"}
+        opts = model_options()
+        if opts:
+            payload["options"] = opts
+        if schema:
+            payload["format"] = schema
+        if wait:
+            self._wait_slot()
+        elif not self._acquire_slot(blocking=False):
+            return None
+        try:
+            r = requests.post(OLLAMA_URL, json=payload, timeout=timeout)
+            r.raise_for_status()
+            return strip_think(r.json().get("message", {}).get("content") or "")
+        finally:
+            self._release_slot()
+
     # ------------------------------------------------------------ model çağrıları
     @staticmethod
     def _payload(messages, stream, allowed_tools=None, think=False):
@@ -219,14 +384,26 @@ class JarvisBrain:
 
     def _chat(self, messages, allowed_tools=None, think=False):
         """Tek seferlik model çağrısı. Kilit yalnızca çağrı süresince tutulur."""
+        message = self._ask_claude(messages)        # v3.4: yol Haiku'ya / Sonnet'e çıkıyorsa
+        if message is not None:
+            return message
+        prov = self._cloud()            # v3.2: bulut beyin seçiliyse o; hata verirse yerel Ollama
+        if prov:
+            try:
+                return self._answered(self._cloud_chat(prov, messages, allowed_tools))
+            except Exception as exc:
+                print(f"[BEYİN] {prov} hata verdi, Ollama'ya dönülüyor:", exc)
         self._wait_slot()
         try:
-            r = requests.post(OLLAMA_URL, json=self._payload(messages, False, allowed_tools, think), timeout=300)
+            r = requests.post(OLLAMA_URL, timeout=300, json=self._payload(
+                self._local_messages(messages), False, allowed_tools, think))
             r.raise_for_status()
             message = r.json().get("message", {})
             if message.get("content"):
                 message["content"] = strip_think(message["content"])
-            return message
+            return self._answered(message)
+        except Exception as exc:
+            raise self._local_failed(exc) from exc
         finally:
             self._release_slot()
 
@@ -235,13 +412,27 @@ class JarvisBrain:
 
         Üreteç yarıda kapatılsa da (telefon bağlantıyı kopardı) bağlantı kapanır ve kilit bırakılır.
         """
+        message = self._ask_claude(messages)        # v3.4
+        prov = self._cloud() if message is None else None
+        if prov:                        # v3.2: bulut beyin akış yapmaz; cevap tek parça gelir
+            try:
+                message = self._answered(self._cloud_chat(prov, messages, allowed_tools))
+            except Exception as exc:
+                print(f"[BEYİN] {prov} hata verdi, Ollama'ya dönülüyor:", exc)
+        if message is not None:
+            if message.get("content"):
+                yield ("token", message["content"])
+            yield ("message", message)
+            return
         if not self._acquire_slot(blocking=False):
             yield ("wait", None)
             self._wait_slot()
         resp = None
+        route = self._route()
+        held = "" if route is not None and route.hint else None     # "emin değilim" işareti ekrana yazılmasın
         try:
-            resp = requests.post(OLLAMA_URL, json=self._payload(messages, True, allowed_tools, think),
-                                 timeout=300, stream=True)
+            resp = requests.post(OLLAMA_URL, timeout=300, stream=True, json=self._payload(
+                self._local_messages(messages), True, allowed_tools, think))
             resp.raise_for_status()
             content, tool_calls = [], []
             in_think = False
@@ -263,15 +454,27 @@ class JarvisBrain:
                         visible = piece.split("</think>", 1)[1] if "</think>" in piece else ""
                         if "</think>" in piece:
                             in_think = False
+                    if visible and held is not None:
+                        held += visible
+                        if router.is_uncertain(held):           # gerisini bekleme: soru Haiku'ya gidecek
+                            yield ("message", {"role": "assistant", "content": held})
+                            return
+                        if router.may_be_uncertain(held):
+                            continue
+                        visible, held = held, None
                     if visible:
                         yield ("token", visible)
                 tool_calls.extend(msg.get("tool_calls") or [])
                 if data.get("done"):
                     break
+            if held:
+                yield ("token", held)
             final = {"role": "assistant", "content": strip_think("".join(content))}
             if tool_calls:
                 final["tool_calls"] = tool_calls
-            yield ("message", final)
+            yield ("message", self._answered(final))
+        except Exception as exc:
+            raise self._local_failed(exc) from exc
         finally:
             if resp is not None:
                 try:
@@ -281,10 +484,13 @@ class JarvisBrain:
             self._release_slot()
 
     def _local_chat_text(self, prompt):
-        msg = self._chat([
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": prompt},
-        ])
+        msgs = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}]
+        route = self._route()
+        if route is not None:                   # v3.4: planlı görev Claude'la; sohbet içindeki konsey özeti yerelde
+            planned = route.allowed is not None and not route.allowed
+            with self._routing(route if planned else None):
+                return (self._chat(msgs).get("content") or "").strip()
+        msg = self._chat(msgs)
         return (msg.get("content") or "").strip()
 
     def _calls(self, message):
@@ -327,7 +533,34 @@ class JarvisBrain:
         memories, recent = self.memory.build_context(query, session_id=session_id, recent_limit=limit)
         memory_text = "\n".join("- " + x for x in memories) or "- Yok"
         recent_text = "\n".join(f"{role}: {content}" for role, content in recent) or "Yok"
-        return "KALICI HAFIZA:\n" + memory_text + "\n\nYAKIN KONUŞMA:\n" + recent_text
+        out = "KALICI HAFIZA:\n" + memory_text + "\n\nYAKIN KONUŞMA:\n" + recent_text
+        # v3.2 (kamera hattı): saat/tarih, hangi beynin cevap verdiği, kameranın gördüğü, öğrenilen dersler
+        try:
+            from core.reminders import now_text
+            from core.tools_v29 import brain_line
+            out = "ŞU AN: " + now_text() + "\n" + brain_line() + "\n\n" + out
+        except Exception:
+            pass
+        try:
+            from core.events import camera_context
+            cam = camera_context()
+            if cam:
+                out += "\n\n" + cam + " (uygunsa cevabının tonunu buna göre ayarla, ama bunu sürekli söyleme)"
+        except Exception:
+            pass
+        try:
+            from core.learner import lessons_text
+            lessons = lessons_text()
+            if lessons:
+                out += "\n\n" + lessons
+        except Exception:
+            pass
+        return out
+
+    def _system_prompt(self):
+        """v3.3: varsa haftalık kullanıcı profili sistem isteminin başına girer."""
+        profile = self.memory.profile() if _cfg("MEMORY_PROFILE", True) else ""
+        return f"KULLANICI PROFİLİ (hafızadan):\n{profile}\n\n{SYSTEM_PROMPT.strip()}" if profile else SYSTEM_PROMPT
 
     def _prepare(self, text, session_id, source, allow_planning):
         """Ortak başlangıç: mesajı kaydeder; hazır cevap (sabit/planlı görev) ya da model mesajları döner."""
@@ -340,8 +573,19 @@ class JarvisBrain:
         helmet = self._helmet_command(text, source)   # v3.0: kask komutu da doğrudan (küçük model aracı kaçırıyordu)
         if helmet:
             return helmet, None
+        if _SPENDING_RE.search(_fold(text)):
+            allowed = self.allowed_tools_for(source)
+            if allowed is None or "get_spending" in allowed:
+                return spending.summary(), None
+        if self._tool_allowed("calculate", source):   # v3.5: kesin sonuç, modele sormadan
+            result = calculator.direct(text)
+            if result:
+                return result, None
+        device = self._device_command(text, source)
+        if device:
+            return device, None
         home = getattr(self, "home", None)            # v3.0: ev komutu modele gitmeden işlenir, ev kartı açılır
-        if home is not None:
+        if home is not None and not devices.mentioned(text):
             try:
                 handled = home.handle(text)
             except Exception as exc:
@@ -351,13 +595,28 @@ class JarvisBrain:
                 if card:
                     self._add_visual(card)
                 return reply, None
-        if allow_planning and _cfg("AUTO_PLANNER", True) and self._looks_like_long_task(text):
+        if (allow_planning and _cfg("AUTO_PLANNER", True) and self._looks_like_long_task(text)
+                and not {"find_file", "read_file"} & set(tool_registry.matching(text))):   # "raporu bul ve özetle"
             return self.start_planned_task("Otomatik görev: " + text[:70], text), None
         return None, [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": self._system_prompt()},
             {"role": "system", "content": self._context(text, session_id)},
             {"role": "user", "content": text},
         ]
+
+    def _tool_allowed(self, name, source):
+        allowed = self.allowed_tools_for(source)
+        return allowed is None or name in allowed
+
+    def _device_command(self, text, source):
+        """v3.5: "masa lambasını aç" -> tanımlı cihaza doğrudan; telefonda yalnızca izin verildiyse."""
+        found = devices.direct(text)
+        if not found:
+            return None
+        name, args = found
+        if not self._tool_allowed(name, source):
+            return "Cihaz komutları telefondan kapalı. Açmak için PC'de PHONE_ALLOWED_TOOLS listesine device_control ekle."
+        return str(self.tools.execute(name, args))
 
     def _helmet_command(self, text, source):
         """"kaskı aç / kapat / kask açık mı" -> helmet_control doğrudan çalışır, kask kartı açılır."""
@@ -439,9 +698,10 @@ class JarvisBrain:
                     return
             except Exception as exc:
                 print("[BİLGİ] Vikipedi'ye ulaşılamadı:", exc)
-        web = self.tools.web.should_search(text)
+        # v3.2: hatırlatıcı/medya/beyin gibi kendi aracı olan isteklerde boşuna web araması yapma
+        web = self.tools.web.should_search(text) and not tool_registry.specific_intent(text)
         if (not web and kb is not None and not hits and _cfg("KNOWLEDGE_WEB_FALLBACK", True)
-                and _QUESTION_RE.search(_fold(text))):
+                and _QUESTION_RE.search(_fold(text)) and not tool_registry.specific_intent(text)):
             web = True                     # depoda yok: internete bak
         if web:
             yield "web_search"
@@ -462,14 +722,14 @@ class JarvisBrain:
             return phone_allowed_tools()
         return None
 
-    def _run_tools(self, calls, messages, allowed=None):
+    def _run_tools(self, calls, messages, allowed=None, raw_calls=None):
         ctx = getattr(self, "_tool_ctx", None)
         if ctx is None:
             ctx = self._tool_ctx = threading.local()
         previous = getattr(ctx, "allowed", None)
         ctx.allowed = allowed            # run_background_task bu kısıtı arka plan görevine aktarır
         try:
-            for name, args in calls:
+            for i, (name, args) in enumerate(calls):
                 if allowed is not None and name not in allowed:
                     print(f"[GÜVENLİK] Telefondan kapalı araç çağrıldı, çalıştırılmadı: {name}")
                     result = (f"ARAÇ_ENGELLİ: '{name}' aracı telefondan kullanılamaz (PHONE_ALLOWED_TOOLS). "
@@ -482,7 +742,10 @@ class JarvisBrain:
                         card = getattr(self.tools, "last_visual", None)
                         if isinstance(card, dict):
                             self._add_visual(card)
-                messages.append({"role": "tool", "tool_name": name, "content": str(result)})
+                tool_msg = {"role": "tool", "tool_name": name, "content": str(result)}
+                if raw_calls and i < len(raw_calls) and raw_calls[i].get("id"):
+                    tool_msg["tool_call_id"] = raw_calls[i]["id"]      # bulut beyinler için eşleşme
+                messages.append(tool_msg)
         finally:
             ctx.allowed = previous
 
@@ -525,6 +788,7 @@ class JarvisBrain:
         """
         session_id, source = self._session(session_id, source)
         allowed = self.allowed_tools_for(source, allowed_tools)
+        self._ctx().model = ""
         ready, messages = self._prepare(text, session_id, source, allow_planning)
         if ready is not None:
             self.memory.save_message("assistant", ready, session_id, source)
@@ -536,16 +800,30 @@ class JarvisBrain:
         think = wants_thinking(text, source)
 
         answer = ""
-        for _ in range(8):
-            message = self._chat(messages, send, think)
-            messages.append(message)
-            calls = self._calls(message)
-            if not calls:
-                answer = (message.get("content") or "").strip()
-                break
-            self._run_tools(calls, messages, allowed)
+        with self._routing(router.open_route(text, allowed, self._cloud() is None)) as route:
+            for _ in range(9):
+                message = self._chat(messages, send, think)
+                if self._escalate(message):
+                    continue
+                messages.append(message)
+                calls = self._calls(message)
+                if not calls:
+                    answer = (message.get("content") or "").strip()
+                    break
+                self._run_tools(calls, messages, allowed, message.get("tool_calls"))
 
-        answer = answer or "İşlem tamamlandı."
+        answer = route.prefix() + (answer or "İşlem tamamlandı.")
+        self.memory.save_message("assistant", answer, session_id, source)
+        return answer
+
+    def see(self, image, question, session_id=None, source="phone"):
+        """v3.6: kamera karesi (base64 JPEG) + soru. Geçmişe yalnızca soru ve cevap yazılır, görüntü yazılmaz."""
+        session_id, source = self._session(session_id, source)
+        self._ctx().model = ""
+        question = str(question or "").strip()[:2000] or sight.DEFAULT_QUESTION
+        answer, model = sight.look(self, sight.prepare(image), question)
+        self._ctx().model = model
+        self.memory.save_message("user", sight.shown(question), session_id, source)
         self.memory.save_message("assistant", answer, session_id, source)
         return answer
 
@@ -558,6 +836,7 @@ class JarvisBrain:
         """
         session_id, source = self._session(session_id, source)
         allowed = self.allowed_tools_for(source, allowed_tools)
+        self._ctx().model = ""
         ready, messages = self._prepare(text, session_id, source, allow_planning)
         if ready is not None:
             self.memory.save_message("assistant", ready, session_id, source)
@@ -572,27 +851,33 @@ class JarvisBrain:
 
         answer = ""
         waited = False
-        for _ in range(8):
-            message = {}
-            for kind, value in self._chat_stream(messages, send, think):
-                if kind == "wait":
-                    if not waited:
-                        waited = True
-                        yield {"type": "wait", "text": "Model meşgul, sıra bekleniyor."}
-                elif kind == "token":
-                    yield {"type": "token", "text": value}
-                elif kind == "message":
-                    message = value
-            messages.append(message)
-            calls = self._calls(message)
-            if not calls:
-                answer = (message.get("content") or "").strip()
-                break
-            for name, _args in calls:
-                yield {"type": "tool", "name": name, "text": f"araç çalışıyor: {name}"}
-            self._run_tools(calls, messages, allowed)
+        with self._routing(router.open_route(text, allowed, self._cloud() is None)) as route:
+            for _ in range(9):
+                message = {}
+                fresh = True                    # bu turda henüz metin gönderilmedi
+                for kind, value in self._chat_stream(messages, send, think):
+                    if kind == "wait":
+                        if not waited:
+                            waited = True
+                            yield {"type": "wait", "text": "Model meşgul, sıra bekleniyor."}
+                    elif kind == "token":
+                        yield {"type": "token", "text": (route.prefix() if fresh else "") + value}
+                        fresh = False
+                    elif kind == "message":
+                        message = value
+                if self._escalate(message):
+                    yield {"type": "tool", "name": "haiku", "text": "Haiku'ya soruluyor"}
+                    continue
+                messages.append(message)
+                calls = self._calls(message)
+                if not calls:
+                    answer = (message.get("content") or "").strip()
+                    break
+                for name, _args in calls:
+                    yield {"type": "tool", "name": name, "text": f"araç çalışıyor: {name}"}
+                self._run_tools(calls, messages, allowed, message.get("tool_calls"))
 
-        answer = answer or "İşlem tamamlandı."
+        answer = route.prefix() + (answer or "İşlem tamamlandı.")
         self.memory.save_message("assistant", answer, session_id, source)
         yield {"type": "done", "reply": answer}
 
@@ -686,11 +971,19 @@ Sadece kısa bir düzeltme talimatı ver; kullanıcıya sorma. Geri dönüşü z
         raise RuntimeError(f"Desteklenmeyen plan adımı: {kind}")
 
     def _execute_planned(self, title, goal, task_id=None):
+        """v3.4: planı ve sonucu Sonnet yazar, ara adımları Haiku yürütür; Claude yoksa hepsi yerel."""
+        route = router.planned_route(task_id)
+        with self._routing(route):
+            return self._run_plan(title, goal, task_id, route)
+
+    def _run_plan(self, title, goal, task_id, route):
         # v2.3: planlı görev kendi oturumuna (task-<id>) yazar; sohbet geçmişini kirletmez.
         session = f"task-{task_id or 'plan'}"
         self.memory.save_message("user", goal, session, "task")
         plan = self.planner.create_plan(goal)
         steps = plan["steps"]
+        writer = route.level                    # sonucu yazacak model (Sonnet; hak yoksa Haiku; Claude yoksa yerel)
+        route.level = min(writer, router.HAIKU)
         if task_id:
             self.tasks.set_plan(task_id, steps)
 
@@ -725,6 +1018,8 @@ Sadece kısa bir düzeltme talimatı ver; kullanıcıya sorma. Geri dönüşü z
             if task_id:
                 self.tasks.set_progress(task_id, index, len(steps), "running", step.get("title", ""))
 
+        if route.level:                         # ara adımlarda Claude düşmediyse
+            route.level = writer
         synthesis = self._local_chat_text(
             "JARVIS görevi için aşağıdaki adım sonuçlarını birleştir. Sonucu Türkçe ve uygulanabilir ver. "
             "Eksik/çelişkili noktaları açıkça belirt.\n\nHEDEF:\n" + goal + "\n\n" + previous
@@ -752,4 +1047,7 @@ Sadece kısa bir düzeltme talimatı ver; kullanıcıya sorma. Geri dönüşü z
         return self.council.deliberate(prompt, task_type)
 
     def shutdown(self):
+        keeper = getattr(self, "keeper", None)
+        if keeper is not None:
+            keeper.stop()
         self.tasks.shutdown()

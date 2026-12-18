@@ -41,6 +41,8 @@ import pygame
 import requests
 
 import config
+from interface.camera_hud import CameraHUDMixin, is_helmet_status_query
+from interface.info_hud import InfoHUDMixin
 
 try:
     from core.paths import data_path as _data_path
@@ -395,7 +397,7 @@ class _SilentSpeaker:
 
 
 # ================================================================== HUD
-class SadeHUD:
+class SadeHUD(CameraHUDMixin, InfoHUDMixin):
     SAMPLE_DT = 1.0
 
     def __init__(self, brain, width=1280, height=720,
@@ -449,6 +451,7 @@ class SadeHUD:
         self.llm_online = None
         self.flash = None              # (metin, bitiş) — mod değişince kısa bilgi
         self.sub = None                # altyazı
+        self.answer_model = ""         # v3.4: sıradaki cevabı veren model (YEREL / HAIKU / SONNET)
         self.debug_state = None        # deneme/ekran görüntüsü için durum zorlama
         self.debug_level = None
         self.t0 = time.time()
@@ -458,6 +461,12 @@ class SadeHUD:
         self._fps_t = self.t0
         self.cur = {"cpu": None, "ram": None, "gpu": None, "temp": None}
         self.phone_addr = None
+        # v2.8: kamera, hologram, AI anahtar girişi
+        self._init_camera_hud()
+        self._init_info_hud()            # v2.8.4: saat/hava şeridi, hava ve sistem panelleri
+        self.key_entry = None          # anahtarı girilen sağlayıcı
+        self.key_text = ""
+        self.ai_msg = None             # (metin, bitiş)
 
         self._restore_voice()
         from voice.listener import VoiceListener
@@ -472,6 +481,14 @@ class SadeHUD:
         if start_threads:
             for fn in (self._load_voice, self._sensor_loop, self._llm_loop, self._phone_info):
                 threading.Thread(target=fn, daemon=True).start()
+            self.holo.ensure_loaded()
+            # v2.8: her açılışta ark reaktörü açılış animasyonu + klasik JARVIS selamı
+            if _cfg("BOOT_ANIMATION", True):
+                self.start_boot()
+            if _cfg("GREETING_ENABLED", True):
+                threading.Thread(target=self._greet, daemon=True).start()
+            self.start_logo_link()
+            self.start_info_threads()
 
     # ----------------------------------------------------------- pencere
     def _open_window(self, width, height):
@@ -898,6 +915,12 @@ class SadeHUD:
         self._start_query(text)
 
     def _start_query(self, text):
+        if self.handle_camera_command(text):     # "kamerayı aç/kapat": anında, beyne gitmeden
+            return
+        if self.handle_info_command(text):       # hava / sistem durumu: anında, panelle
+            return
+        if is_helmet_status_query(text):
+            self.query_helmet_for_hologram()     # beyin cevabını beklemeden hologram
         self.active_queries += 1
         self.waiting = True
         threading.Thread(target=self._ask, args=(text,), daemon=True).start()
@@ -912,6 +935,8 @@ class SadeHUD:
             else:
                 answer = self.brain.ask(text)
             self.llm_online = True
+            by = getattr(self.brain, "answered_by", None)       # v3.4: cevabı veren model altyazının üstünde yazar
+            self.queue.append(("MODEL", by() if callable(by) else ""))
             self.queue.append(("ANSWER", answer))
         except Exception as exc:
             self.queue.append(("ERROR", str(exc)))
@@ -924,6 +949,7 @@ class SadeHUD:
             self.queue.append(("VOICE_ERROR", str(exc)))
 
     def drain(self):
+        self.handle_bus_events()
         while self.queue:
             kind, value = self.queue.popleft()
             if kind == "VOICE":
@@ -932,6 +958,8 @@ class SadeHUD:
                     self._start_query(value)
                 else:
                     self.show_subtitle("Sesi anlayamadım.", speak_sync=False)
+            elif kind == "MODEL":
+                self.answer_model = value
             elif kind == "VOICE_ERROR":
                 self.transcribing = False
                 self.show_subtitle("Mikrofon hatası: " + value, speak_sync=False)
@@ -976,6 +1004,7 @@ class SadeHUD:
     SUB_WIDTH = 860
 
     def show_subtitle(self, text, speak_sync=True):
+        model, self.answer_model = self.answer_model, ""        # yalnızca bu cevaba ait
         clean = plain_text(text)
         if not clean:
             return
@@ -984,7 +1013,7 @@ class SadeHUD:
         durs = [max(2.4, 0.064 * sum(len(x) for x in p)) for p in pages]
         now = time.time()
         self.sub = {"pages": pages, "durs": durs, "created": now,
-                    "start": None if speak_sync else now, "speak_sync": speak_sync}
+                    "start": None if speak_sync else now, "speak_sync": speak_sync, "model": model}
 
     def _subtitle_frame(self, now, speaking):
         """(satırlar, opaklık) ya da None."""
@@ -1044,19 +1073,36 @@ class SadeHUD:
         ctx.clear(0.0, 0.0, 0.0, 1.0)
         self._add = False
         self._set_add(True)
-        # v3.0: kart açıkken ana görsel sağa kayar ve küçülür (çizim koduna dokunmadan, dönüşümle)
-        spk = self.speaker
-        speaking = bool(getattr(spk, "speaking", False))
-        pos = getattr(spk, "speech_pos", None) if getattr(spk, "speech_text", None) == self.cards.text else None
-        self.cards.update(speaking, pos)
-        s, tx, ty = self.cards.orb_transform(W * 0.5, H * (0.46 if self.mode == "halka" else 0.47))
-        self._xf = (s, tx, ty) if s < 0.999 else None
-        if self.mode == "halka":
-            self.draw_ring(m)
+        self._sample_hist(now)
+        if self.boot_active(now):
+            self.draw_boot(now)
+        elif self.hologram_active(now):
+            self.draw_hologram(now)
         else:
-            self.draw_core(m)
-        self._xf = None
-        self.cards.draw_shapes(self, now)
+            # v3.0: kart açıkken ana görsel sağa kayar ve küçülür (çizim koduna dokunmadan, dönüşümle)
+            spk = self.speaker
+            speaking = bool(getattr(spk, "speaking", False))
+            pos = getattr(spk, "speech_pos", None) if getattr(spk, "speech_text", None) == self.cards.text else None
+            self.cards.update(speaking, pos)
+            s, tx, ty = self.cards.orb_transform(W * 0.5, H * (0.46 if self.mode == "halka" else 0.47))
+            self._xf = (s, tx, ty) if s < 0.999 else None
+            if self.mode == "halka":
+                self.draw_ring(m)
+            else:
+                self.draw_core(m)
+            self._xf = None
+            self.cards.draw_shapes(self, now)
+            # v2.8: kamera, ana görselin üstüne açılan bir panel (kapat denene kadar açık)
+            cam_p = self.camera_panel_progress(now)
+            if cam_p > 0:
+                if self.cam_wide:
+                    self.draw_wide(now, cam_p)       # tam ekran: vücut + 3B nesne
+                else:
+                    self.draw_camera(m, now, cam_p)
+            if not (self.cam_wide and cam_p > 0):
+                self.draw_header(now)
+            self.draw_info_panel(now)
+        self.draw_effects(now)
         self._flush()
 
         if self.post_ok:
@@ -1367,6 +1413,8 @@ class SadeHUD:
             for i, line in enumerate(lines):
                 self.text(line, W / 2, y + i * 28, self.SUB_SIZE, (0.80, 0.95, 1.0),
                           0.86 * alpha, align="c")
+            if self.sub and self.sub.get("model"):
+                self.text(self.sub["model"], W / 2, y - 20, 11, TXT, 0.60 * alpha, align="c", spacing=3.0)
 
         word, alpha = STATE_WORD.get(st, ""), 0.34
         if st == "idle":
@@ -1483,26 +1531,28 @@ class SadeHUD:
     def draw_settings(self):
         self.settings_rects = []
         self.rect(0, 0, W, H, (0.0, 0.0, 0.0, 0.80))
-        x, w = W / 2 - 270, 540
-        y = 92
+        x, w = W / 2 - 580, 520
+        y = 52
         self.text("AYARLAR", W / 2, y, 13, TXT, 0.55, align="c", spacing=6)
-        self.lines([(x, y + 30, x + w, y + 30)], 1.0, _rgba(CYAN, 0.25))
+        self.lines([(x, y + 30, W / 2 + 580, y + 30)], 1.0, _rgba(CYAN, 0.25))
+        self.draw_ai_settings(W / 2 + 60, y + 52, 520)
 
         y += 52
         self.text("MOD   ·   M", x, y, 11, TXT, 0.45, spacing=2)
-        bw = (w - 12) / 2
+        bw = (w - 12 * (len(MODES) - 1)) / len(MODES)
         for i, mode in enumerate(MODES):
             self._button(x + i * (bw + 12), y + 20, bw, 38, MODE_LABEL[mode],
                          self.mode == mode, "mode", mode)
 
         y += 84
         engine = str(_cfg("TTS_ENGINE", "edge")).upper()
-        self.text(f"SES   ·   1 / 2 / 3      (motor: {engine})", x, y, 11, TXT, 0.45, spacing=2)
-        voices = [("V1", "V1 · AHMET HIZLI"), ("V2", "V2 · EMEL"), ("V3", "V3 · AHMET TOK")]
+        self.text(f"SES   ·   1 - 6      (motor: {engine})", x, y, 11, TXT, 0.45, spacing=2)
+        voices = [("V1", "AHMET HIZLI"), ("V2", "EMEL"), ("V3", "AHMET TOK"),
+                  ("V4", "AHMET UŞAK"), ("V5", "ANDREW"), ("V6", "BRIAN")]
         cur = self.current_voice()
-        vw = (w - 24) / 3
+        vw = (w - 5 * 6) / 6
         for i, (vid, label) in enumerate(voices):
-            self._button(x + i * (vw + 12), y + 20, vw, 38, label, cur == vid, "voice", vid)
+            self._button(x + i * (vw + 6), y + 20, vw, 38, label, cur == vid, "voice", vid)
 
         y += 88
         self.text("PC", x, y, 11, TXT, 0.45, spacing=2)
@@ -1541,19 +1591,151 @@ class SadeHUD:
         bw = (w - 12) / 2
         self._button(x, y, bw, 38, "KAPAT  ·  ESC", False, "close", None)
         self._button(x + bw + 12, y, bw, 38, "JARVIS'İ KAPAT", False, "quit", None)
-        self.text("BOŞLUK basılı tut: konuş   ·   T: yaz   ·   M: mod   ·   F11: tam ekran",
-                  W / 2, y + 60, 11, TXT, 0.32, align="c", spacing=0.5)
+        self.text("BOŞLUK: konuş  ·  T: yaz  ·  M: mod  ·  K/G: kamera  ·  W: hava  ·  S: sistem  ·  I: üst şerit  ·  H: hologram  ·  F11",
+                  W / 2, H - 110, 11, TXT, 0.32, align="c", spacing=0.5)
+        if self.key_entry:
+            self._flush_text()          # ayar yazıları modalin altında kalsın
+            self.draw_key_entry()
+
+    # ---------------------------------------------- v2.8: yapay zeka ayarları
+    def draw_ai_settings(self, x, y, w):
+        from core import providers as P
+        self.text("YAPAY ZEKA   ·   ANA BEYİN", x, y, 11, TXT, 0.45, spacing=2)
+        brain = P.brain_provider()
+        bw = (w - 36) / 4
+        for i, prov in enumerate(P.PROVIDERS):
+            self._button(x + i * (bw + 12), y + 20, bw, 38, P.LABEL[prov], brain == prov, "brain", prov)
+        y += 74
+        self.text("Bulut beyin hata verirse JARVIS otomatik YEREL'e (Ollama) döner.", x, y, 11, TXT, 0.32)
+
+        y += 30
+        self.text("API ANAHTARLARI", x, y, 11, TXT, 0.45, spacing=2)
+        y += 22
+        for prov in ("anthropic", "openai", "gemini"):
+            has = P.has_key(prov)
+            self.text(P.LABEL[prov], x, y + 10, 13, TXT, 0.6, spacing=1)
+            self.text(P.masked(prov) + ("" if not has else f"  ·  {P.model_for(prov)}"),
+                      x + 100, y + 10, 12, (0.85, 0.96, 1.0) if has else TXT, 0.85 if has else 0.4)
+            self._button(x + w - 96, y, 96, 34, "DEĞİŞTİR" if has else "GİR", False, "key", prov)
+            y += 44
+        if self.ai_msg and time.time() < self.ai_msg[1]:
+            self.text(self.ai_msg[0], x, y, 12, (0.9, 0.98, 1.0), 0.85)
+        y += 30
+
+        self.text("KAMERA · HOLOGRAM · ÖĞRENME", x, y, 11, TXT, 0.45, spacing=2)
+        bw3 = (w - 24) / 3
+        cam_on = self.cam_open
+        self._button(x, y + 20, bw3, 38, "KAMERA " + ("AÇIK" if cam_on else "KAPALI"),
+                     cam_on, "camera", None)
+        self._button(x + bw3 + 12, y + 20, bw3, 38, "HOLOGRAM · H", False, "holo", None)
+        self._button(x + 2 * (bw3 + 12), y + 20, bw3, 38, "ŞİMDİ ÖĞREN", False, "learn", None)
+        y += 74
+        learner = getattr(self.brain, "learner", None)
+        if learner is not None:
+            st = learner._load_state()
+            info = (f"Öğrenme döngüsü {'AÇIK' if learner.enabled else 'KAPALI'} · her "
+                    f"{int(learner.interval // 60)} dk · toplam {st.get('learned', 0)} bilgi")
+        else:
+            info = "Öğrenme döngüsü kapalı (config.LEARNING_LOOP)"
+        self.text(info, x, y, 12, TXT, 0.5)
+        self.text("Öğrenilenler: data/ogrenme_gunlugu.md", x, y + 20, 11, TXT, 0.32)
+
+    def draw_key_entry(self):
+        from core import providers as P
+        bx, by, bw, bh = W / 2 - 330, H / 2 - 110, 660, 220
+        self.rect(0, 0, W, H, (0.0, 0.0, 0.0, 0.55))
+        self.rect(bx, by, bw, bh, (0.01, 0.04, 0.07, 0.97))
+        self.polyline([(bx, by), (bx + bw, by), (bx + bw, by + bh), (bx, by + bh)], 1.2,
+                      _rgba(CYAN, 0.8), closed=True)
+        self.text(f"{P.LABEL[self.key_entry]} API ANAHTARI", W / 2, by + 26, 14, TXT, 0.8,
+                  align="c", spacing=4)
+        k = self.key_text
+        shown = (k[:6] + "•" * min(24, max(0, len(k) - 10)) + k[-4:]) if len(k) > 10 else "•" * len(k)
+        caret = "|" if int(time.time() * 2) % 2 == 0 else " "
+        self.lines([(bx + 40, by + 120, bx + bw - 40, by + 120)], 1.0, _rgba(CYAN, 0.5))
+        self.text(shown + caret, W / 2, by + 82, 20, (0.9, 0.98, 1.0), 0.95, align="c")
+        self.text("CTRL+V yapıştır  ·  ENTER kaydet ve dene  ·  ESC iptal  ·  boş + ENTER = anahtarı sil",
+                  W / 2, by + 140, 11, TXT, 0.45, align="c")
+        self.text("Anahtar yalnızca bu bilgisayarda data/api_keys.json içinde saklanır.",
+                  W / 2, by + 166, 11, TXT, 0.32, align="c")
+
+    def _save_key(self):
+        from core import providers as P
+        prov, key = self.key_entry, self.key_text.strip()
+        self.key_entry, self.key_text = None, ""
+        P.set_key(prov, key)
+        if not key:
+            self.ai_msg = (f"{P.LABEL[prov]} anahtarı silindi.", time.time() + 4)
+            return
+        self.ai_msg = (f"{P.LABEL[prov]} anahtarı kaydedildi, deneniyor…", time.time() + 30)
+
+        def work():
+            ok, msg = P.test_key(prov)
+            self.ai_msg = ((f"{P.LABEL[prov]} çalışıyor ✓ ({msg})" if ok
+                            else f"{P.LABEL[prov]} denemesi başarısız: {msg}"), time.time() + 8)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _key_entry_keydown(self, event):
+        key = event.key
+        ctrl = bool(pygame.key.get_mods() & pygame.KMOD_CTRL)
+        if key == pygame.K_ESCAPE:
+            self.key_entry, self.key_text = None, ""
+        elif key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+            self._save_key()
+        elif key == pygame.K_BACKSPACE:
+            self.key_text = self.key_text[:-1]
+        elif key == pygame.K_v and ctrl:
+            try:
+                import pyperclip
+                self.key_text += (pyperclip.paste() or "").strip()
+            except Exception as exc:
+                self.ai_msg = ("Pano okunamadı: " + str(exc), time.time() + 4)
+        elif event.unicode and event.unicode.isprintable() and not ctrl:
+            self.key_text += event.unicode
 
     def _settings_click(self, mx, my):
+        if self.key_entry:
+            return True
         for kind, value, bx, by, bw, bh in self.settings_rects:
             if bx <= mx <= bx + bw and by <= my <= by + bh:
                 if kind == "mode":
                     self.set_mode(value)
                 elif kind == "voice":
                     self.set_voice(value)
+                    self.speaker.speak("Bu ses nasıl efendim?")
+                elif kind == "brain":
+                    from core import providers as P
+                    if P.has_key(value):
+                        P.set_brain_provider(value)
+                        self.ai_msg = (f"Ana beyin: {P.LABEL[value]}", time.time() + 4)
+                    else:
+                        self.ai_msg = (f"Önce {P.LABEL[value]} anahtarını gir.", time.time() + 4)
+                        self.key_entry, self.key_text = value, ""
+                elif kind == "key":
+                    self.key_entry, self.key_text = value, ""
+                elif kind == "camera":
+                    self.show_settings = False
+                    self.toggle_camera_panel()
+                elif kind == "holo":
+                    self.show_settings = False
+                    self.query_helmet_for_hologram()
+                elif kind == "learn":
+                    learner = getattr(self.brain, "learner", None)
+                    if learner is None:
+                        self.ai_msg = ("Öğrenme döngüsü kapalı.", time.time() + 4)
+                    else:
+                        self.ai_msg = ("Öğreniyorum…", time.time() + 60)
+
+                        def work():
+                            try:
+                                self.ai_msg = (learner.run_once(force=True), time.time() + 8)
+                            except Exception as exc:
+                                self.ai_msg = ("Öğrenme hatası: " + str(exc)[:60], time.time() + 8)
+                        threading.Thread(target=work, daemon=True).start()
                 elif kind == "close":
                     self.show_settings = False
                 elif kind == "quit":
+                    self._exit_log("ayarlardan JARVIS'İ KAPAT düğmesi")
                     self.running = False
                 return True
         return False
@@ -1589,8 +1771,19 @@ class SadeHUD:
             self.transcribing = True
             threading.Thread(target=self._record_voice, daemon=True).start()
 
+    def _exit_log(self, reason):
+        """Neden kapandığını data/kapanis_gunlugu.txt'ye yazar (sessiz kapanmaları anlamak için)."""
+        try:
+            path = Path(_data_path("kapanis_gunlugu.txt"))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  {reason}\n")
+        except Exception:
+            pass
+
     def handle_event(self, event):
         if event.type == pygame.QUIT:
+            self._exit_log("pencere kapatıldı (QUIT olayı: X düğmesi / Alt+F4 / Windows)")
             self.running = False
         elif event.type == pygame.KEYDOWN:
             self._keydown(event)
@@ -1613,6 +1806,9 @@ class SadeHUD:
         if key == pygame.K_F11:
             self.toggle_fullscreen()
             return
+        if self.key_entry:
+            self._key_entry_keydown(event)
+            return
         if self.typing:
             # v2.8: harfler TEXTINPUT olayından gelir (Türkçe ve AltGr karakterleri doğru gelsin)
             self._typing_key(key, ctrl)
@@ -1622,28 +1818,68 @@ class SadeHUD:
                 self.show_settings = False
             elif key == pygame.K_m:
                 self.toggle_mode()
-            elif key in (pygame.K_1, pygame.K_2, pygame.K_3):
+            elif pygame.K_1 <= key <= pygame.K_6:
                 self.set_voice("V" + str(key - pygame.K_0))
+                self.speaker.speak("Bu ses nasıl efendim?")      # seçince hemen dinlet
+            elif key == pygame.K_h:
+                self.show_settings = False
+                self.query_helmet_for_hologram()
             return
         if key == pygame.K_ESCAPE:
+            if self.hologram_active(time.time()):
+                self.holo_until = 0.0
+                return
+            if self.info_active(time.time()):
+                self.close_info_panel()
+                return
             self.show_settings = True
+        elif key == pygame.K_w:
+            self.handle_info_command("hava durumu", force=True)
+        elif key == pygame.K_s:
+            self.handle_info_command("sistem durumu")
+        elif key == pygame.K_i:
+            self.show_header = not self.show_header
+        elif key == pygame.K_h:
+            if self.hologram_active(time.time()):
+                self.holo_until = 0.0
+            else:
+                self.query_helmet_for_hologram()
         elif key == pygame.K_SPACE:
             self._ptt_down()
         elif key == pygame.K_t:
             self.open_typing()
         elif key == pygame.K_m:
             self.toggle_mode()
+        elif key == pygame.K_k:
+            if self.cam_wide and self.cam_open:
+                self.close_wide_camera()            # genişten normal panele dön
+            else:
+                self.toggle_camera_panel()
+        elif key == pygame.K_g:
+            self.toggle_wide_camera()
 
     def run(self):
         clock = pygame.time.Clock()
         fps = int(_cfg("HUD_FPS", 60) or 60)
-        while self.running:
-            for event in pygame.event.get():
-                self.handle_event(event)
-            self.drain()
-            self.render()
-            clock.tick(fps)
+        self._exit_log("açıldı")
+        try:
+            while self.running:
+                for event in pygame.event.get():
+                    self.handle_event(event)
+                self.drain()
+                self.render()
+                clock.tick(fps)
+        except BaseException as exc:
+            import traceback
+            self._exit_log("HATA ile kapandı: " + "".join(
+                traceback.format_exception(type(exc), exc, exc.__traceback__))[-1500:])
+            raise
         self.running = False
+        try:
+            self.stop_camera()
+            self.release_camera_hud()
+        except Exception:
+            pass
         try:
             self.listener.close()
         except Exception:

@@ -7,7 +7,11 @@ from tests.test_brain import BrainTestBase, FakeResponse, stream_lines   # noqa:
 from core import brain as brain_mod
 from core.tools import PHONE_BLOCKED_BY_DEFAULT, TOOL_NAMES
 
-BLOCKED = ("close_application", "paste_text", "paste_clipboard", "stage_self_update")
+BLOCKED = ("close_application", "paste_text", "paste_clipboard", "stage_self_update",
+           # v3.2: kamera hattının bilgisayarı/ekranı/kamerayı kullanan araçları
+           "computer_task", "keyboard_type", "keyboard_press", "mouse_click", "focus_window",
+           "look_at_screen", "save_screenshot", "camera_control", "set_brain",
+           "device_control", "read_file")     # v3.5
 
 
 def call(name, args="{}"):

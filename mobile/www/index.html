@@ -3,7 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
-<meta name="theme-color" content="#000000">
+<meta name="theme-color" content="#05070A">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="JARVIS">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>J.A.R.V.I.S.</title>
@@ -11,16 +13,56 @@
 <link rel="icon" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <meta name="description" content="J.A.R.V.I.S. — Türkçe kişisel yapay zeka asistanı">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@500;600&display=swap">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <!-- ANA EKRAN: yalnızca seçili modun görseli, durum kelimesi ve kısa altyazı -->
-<main id="stage" aria-label="JARVIS. Dokun: konuş. Yukarı kaydır: yaz. Çift dokun: mod. Uzun bas: ayarlar.">
-  <canvas id="hud"></canvas>
+<div id="safeProbe" aria-hidden="true"></div>
+<main id="stage" aria-label="JARVIS. Dokun: konuş. Yukarı kaydır: yaz. Aşağı kaydır: kamera. Çift dokun: görünüm. Uzun bas: ayarlar.">
+  <canvas id="orb"></canvas>
+  <canvas id="hud" hidden></canvas>
+  <div id="heard" class="heard" aria-live="polite"></div>
   <div id="sub" class="sub" aria-live="polite"></div>
   <div id="stateText" class="state">HAZIR</div>
-  <div id="hint" class="hint" hidden>dokun: konuş · yukarı kaydır: yaz · çift dokun: mod · uzun bas: ayarlar</div>
+  <div id="hint" class="hint" hidden>dokun: konuş · yukarı kaydır: yaz · aşağı kaydır: kamera · çift dokun: görünüm · uzun bas: ayarlar</div>
 </main>
+<button id="camBtn" class="cam-btn" aria-label="Kamera modunu aç" title="Kamera (K)">
+  <svg viewBox="0 0 24 24"><path d="M9 4 7.2 6H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-3.2L15 4H9Zm3 4.5a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9Zm0 2a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5Z"/></svg>
+</button>
+
+<!-- v3.2 KAMERA MODU -->
+<div id="cam" class="cam" hidden role="dialog" aria-label="JARVIS kamera modu">
+  <video id="camVideo" playsinline muted autoplay></video>
+  <canvas id="camCanvas"></canvas>
+  <div id="camFlash" class="cam-flash"></div>
+  <div class="cam-top">
+    <button id="camClose" class="cam-ic" aria-label="Kamerayı kapat">×</button>
+    <span class="cam-sp"></span>
+    <button id="camTorch" class="cam-ic" aria-label="Fener" hidden><svg viewBox="0 0 24 24"><path d="M7 2h10v4l-3 5v11h-4V11L7 6V2Zm4 11v3h2v-3h-2Z"/></svg></button>
+    <button id="camFlip" class="cam-ic" aria-label="Ön / arka kamera"><svg viewBox="0 0 24 24"><path d="M20 5h-3.2L15 3H9L7.2 5H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2Zm-8 13a5 5 0 0 1-4.9-4H5l3-3 3 3H9.1a3 3 0 0 0 5.4 1.4l1.4 1.4A5 5 0 0 1 12 18Zm4-5-3-3h1.9a3 3 0 0 0-5.4-1.4L8.1 7.2A5 5 0 0 1 16.9 10H19l-3 3Z"/></svg></button>
+  </div>
+  <div id="camInfo" class="cam-info" aria-live="polite"></div>
+  <div id="camQr" class="cam-qr" hidden>
+    <div id="camQrText" class="mono"></div>
+    <div class="row2"><button class="mini" id="camQrOpen">AÇ</button><button class="mini" id="camQrCopy">KOPYALA</button><button class="mini" id="camQrClose">KAPAT</button></div>
+  </div>
+  <div class="cam-bottom">
+    <input id="camZoom" type="range" min="1" max="5" step="0.1" value="1" aria-label="Yakınlaştırma">
+    <div class="cam-ai">
+      <button id="camAsk" class="cam-chip">NE GÖRÜYORSUN?</button>
+      <button id="camRead" class="cam-chip">YAZIYI OKU</button>
+      <button id="camTalk" class="cam-chip" aria-label="Görüntü hakkında sesli sor"><svg viewBox="0 0 24 24"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V21h2v-2.1A7 7 0 0 0 19 12h-2Z"/></svg> SOR</button>
+    </div>
+    <div id="camModes" class="cam-modes"></div>
+    <div class="cam-bar">
+      <button id="camThumb" class="cam-thumb" aria-label="Son çekimi paylaş" hidden></button>
+      <button id="camShot" class="cam-shot" aria-label="Fotoğraf çek"></button>
+      <button id="camRec" class="cam-rec" aria-label="Video kaydı"><i></i></button>
+    </div>
+  </div>
+</div>
 
 <div id="banner" class="banner" hidden>
   <span id="bannerText"></span>
@@ -67,11 +109,21 @@
     <div class="panel">
       <div class="panel-h">GÖRÜNÜM</div>
       <div class="seg" id="hudSeg">
+        <button data-hud="kure">KÜRE</button>
         <button data-hud="cekirdek">ÇEKİRDEK</button>
         <button data-hud="halka">HALKA</button>
       </div>
       <label class="check"><input type="checkbox" id="lowPower"> Pil tasarrufu (30 FPS)</label>
       <p class="muted small" id="hudInfo">Ana ekranda çift dokunarak da mod değişir.</p>
+    </div>
+
+    <div class="panel" id="camPanel">
+      <div class="panel-h">KAMERA MODU <button class="mini" id="camOpenBtn">KAMERAYI AÇ</button></div>
+      <p class="muted small">7 mod: HUD · GECE GÖRÜŞÜ · TERMAL · TARAMA (hologram) · TANIMA (nesne + yüz) · QR / BARKOD · HAREKET (nöbet). Ana ekranda aşağı kaydır, kamera düğmesine dokun ya da "kamerayı aç", "gece görüşü", "ne görüyorsun?" de.</p>
+      <label class="check"><input type="checkbox" id="camAnnounce"> TANIMA modunda yeni nesneleri sesli söyle</label>
+      <label>HAREKET hassasiyeti<input type="range" id="camSens" min="1" max="3" step="1"></label>
+      <label class="check"><input type="checkbox" id="camMotionPhoto"> Hareket algılanınca fotoğraf çek</label>
+      <p class="muted small">Kamerada: sola/sağa kaydır = mod · iki parmak = yakınlaştır · çift dokun = fotoğraf · aşağı kaydır = kapat. "NE GÖRÜYORSUN?" ve "YAZIYI OKU" PC bağlıyken PC'de yorumlanır; bulut modunda Bulut Beyni anahtarı gerekir (Gemini ücretsiz). "Detaylı bak" dersen PC, Claude'a sorar.</p>
     </div>
 
     <div class="panel">
@@ -188,7 +240,7 @@
       <p class="muted small" id="installInfo">JARVIS'i ana ekrana ekleyince tam ekran, uygulama gibi açılır ve internet yokken de açılır.</p>
       <button class="wide" id="installBtn">ANA EKRANA EKLE</button>
     </div>
-    <p class="muted small center">Dokun: konuş · Yukarı kaydır: yaz · Çift dokun: mod · Uzun bas: ayarlar</p>
+    <p class="muted small center">Dokun: konuş · Yukarı kaydır: yaz · Aşağı kaydır: kamera · Çift dokun: görünüm · Uzun bas: ayarlar</p>
     <p class="muted small center" id="about"></p>
   </div>
 </div>
@@ -212,6 +264,8 @@
 <script src="updates.js"></script>
 <script src="tasknotify.js"></script>
 <script src="hud.js"></script>
+<script src="orb.js"></script>
+<script src="camera.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

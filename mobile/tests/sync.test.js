@@ -159,3 +159,21 @@ test("newClientId biçimi", () => {
   assert.notEqual(SY.newClientId(), SY.newClientId());
   assert.ok(SY.newClientId().length <= 80);
 });
+
+test("v3.3: tür ve kaynak etiketi taşınır; eski PC sürümünde alan eklenmez", () => {
+  const s = fresh({ pcMemories: [
+    SY.pcMemory({ id: 2, content: "Kullanıcı kask yapıyor", created_at: "t", kind: "proje", source: "otomatik", updated_at: "u" }),
+    SY.pcMemory({ id: 1, content: "Elle", created_at: "t" })] });
+  assert.deepEqual(s.pcMemories[1], { id: 1, content: "Elle", created_at: "t" });
+  const eff = SY.effectiveMemories(s);
+  assert.equal(eff[0].auto, true); assert.equal(eff[0].kind, "proje");
+  assert.equal(eff[1].auto, false); assert.equal(eff[1].kind, "");
+});
+
+test("v3.5: süresi dolan zamanlayıcı kendi başlığıyla bildirilir", () => {
+  const TN = require("../www/tasknotify.js");
+  const t = { id: "0a1b2c3d", title: "Zamanlayıcı: makarna", status: "completed", kind: "hatirlatma" };
+  assert.deepEqual(TN.diffTasks({ pc: "x", seen: {} }, [t], "x").notify, [t]);
+  const n = TN.notificationFor(t, { result: "Efendim, 10 dakika doldu: makarna." });
+  assert.equal(n.title, "JARVIS hatırlatıyor"); assert.equal(n.body, "Efendim, 10 dakika doldu: makarna.");
+});

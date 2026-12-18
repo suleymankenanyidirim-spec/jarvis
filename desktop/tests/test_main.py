@@ -48,6 +48,8 @@ class RunHeadlessTest(unittest.TestCase):
              mock.patch.object(main, "setup_headless_log", return_value=None), \
              mock.patch.object(main, "apply_pending_update"), \
              mock.patch.object(main, "start_update_watch"), \
+             mock.patch.object(main, "start_assistant_services"), \
+             mock.patch.object(main, "load_cloud_keys"), \
              mock.patch.object(main, "run_headless", return_value=0) as rh, \
              redirect_stdout(io.StringIO()):
             sys.modules.pop("interface.gpu_hud", None)

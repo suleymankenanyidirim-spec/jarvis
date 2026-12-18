@@ -16,6 +16,10 @@ VOICE_PROFILES = {
     "V1": {"voice": "tr-TR-AhmetNeural", "rate": "+8%", "pitch": "+0Hz", "label": "V1 — Ahmet / Hızlı"},
     "V2": {"voice": "tr-TR-EmelNeural", "rate": "+0%", "pitch": "+0Hz", "label": "V2 — Emel / Dengeli"},
     "V3": {"voice": "tr-TR-AhmetNeural", "rate": "+0%", "pitch": "-4Hz", "label": "V3 — Ahmet / Daha tok"},
+    # v2.8.3: Türkçe de konuşabilen çok dilli (multilingual) erkek sesler — örnekler: ses_ornekleri/
+    "V4": {"voice": "tr-TR-AhmetNeural", "rate": "-6%", "pitch": "-10Hz", "label": "V4 — Ahmet / Yavaş, tok (uşak)"},
+    "V5": {"voice": "en-US-AndrewMultilingualNeural", "rate": "+0%", "pitch": "-2Hz", "label": "V5 — Andrew / Çok dilli"},
+    "V6": {"voice": "en-US-BrianMultilingualNeural", "rate": "+0%", "pitch": "-2Hz", "label": "V6 — Brian / Çok dilli"},
 }
 VOICE = VOICE_PROFILES["V3"]["voice"]
 RATE = VOICE_PROFILES["V3"]["rate"]

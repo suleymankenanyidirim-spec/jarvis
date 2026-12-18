@@ -13,6 +13,9 @@ class AICouncil:
         }
 
     def available(self):
+        from core import spending
+        if spending.blocked():                  # v3.4: aylık sınır doldu -> yalnızca yerel
+            return {name: name == "ollama" for name in self.providers}
         return {
             "ollama": True,
             "openai": bool(os.getenv("OPENAI_API_KEY")),
@@ -62,17 +65,8 @@ class AICouncil:
         return data.get("output_text", "")
 
     def _anthropic(self, prompt):
-        key = os.getenv("ANTHROPIC_API_KEY")
-        r = requests.post(
-            "https://api.anthropic.com/v1/messages",
-            headers={"x-api-key": key, "anthropic-version": "2023-06-01",
-                     "content-type": "application/json"},
-            json={"model": os.getenv("ANTHROPIC_MODEL", "claude-sonnet-5-5"),
-                  "max_tokens": 3000, "messages":[{"role":"user","content":prompt}]},
-            timeout=120
-        )
-        r.raise_for_status()
-        return "".join(x.get("text","") for x in r.json().get("content", []))
+        from core import claude                 # v3.4: bütçe sayacı ve aylık sınır burada da geçerli
+        return claude.ask_text(prompt, max_tokens=3000)
 
     def _gemini(self, prompt):
         key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")

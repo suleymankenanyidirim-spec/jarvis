@@ -109,5 +109,10 @@
     return typeof id === "string" && /^[A-Za-z0-9_.:\-]{1,64}$/.test(id) && !id.startsWith("task-");
   }
 
-  return { createSseParser, createSentenceSplitter, newSessionId, isValidSessionId };
+  /** v3.4: cevabı veren model ("YEREL" / "HAIKU" / "SONNET"); eski PC sürümü göndermez. */
+  function pcLabel(model) {
+    return "PC · JARVIS" + (model ? " · " + String(model).slice(0, 24) : "");
+  }
+
+  return { createSseParser, createSentenceSplitter, newSessionId, isValidSessionId, pcLabel };
 });

@@ -1,5 +1,5 @@
 // Android projesini JARVIS için ayarlar (npx cap add android sonrası; tekrar çalıştırmak güvenlidir):
-// - Mikrofon izni (ses tanıma), bildirim izni (v2.5, görev bitti bildirimi), ses tanıma / TTS servis sorguları
+// - Mikrofon izni (ses tanıma), kamera izni (v3.6), bildirim izni (v2.5, görev bitti bildirimi), ses tanıma / TTS servis sorguları
 // - Evdeki PC'ye http (cleartext) bağlantı izni
 // - v2.5: app/build.gradle sonuna ortam değişkenlerinden okuyan imza + sürüm bloğu.
 //   Değişkenler yoksa (yerel derleme) blok hiçbir şey yapmaz; debug derlemesi eskisi gibi çalışır.
@@ -13,6 +13,7 @@ export const GRADLE_PATH = "android/app/build.gradle";
 export const PERMISSIONS = [
   "android.permission.INTERNET",
   "android.permission.RECORD_AUDIO",
+  "android.permission.CAMERA",            // v3.6: kamera modu
   "android.permission.ACCESS_NETWORK_STATE",
   "android.permission.POST_NOTIFICATIONS",
 ];

@@ -9,6 +9,9 @@ from core.browser import BrowserAgent
 from core.helmet import HelmetController
 from core.updater import SelfUpdater
 from core.paths import data_path
+from core import tool_registry
+from core import tools_v29  # noqa: F401  (v2.9 araçlarını kaydeder)
+from core import tools_v35  # noqa: F401  (v3.5: saat, zamanlayıcı, hesap, dosya, cihaz)
 
 APP_ALIASES = {
     "chrome": "chrome.exe",
@@ -33,7 +36,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "open_application",
-            "description": "Windows'ta izin verilen bir uygulamayı aç. Yalnızca kullanıcı açmasını istediğinde kullan.",
+            "description": "Bilgisayarda kurulu herhangi bir uygulamayı adıyla aç (Başlat Menüsü'ndeki her şey: Bambu Studio, Spotify, Steam, Word, Ayarlar...). app: uygulamanın adı, ek almadan ('Bambu Studio'yu aç' -> 'Bambu Studio'). Yalnızca kullanıcı açmasını istediğinde kullan.",
             "parameters": {
                 "type": "object",
                 "required": ["app"],
@@ -45,7 +48,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "close_application",
-            "description": "İzin verilen Windows uygulamasını kapat. Yalnızca kullanıcı açıkça kapatmasını istediğinde kullan.",
+            "description": "Çalışan bir uygulamayı adıyla kapat (nazikçe; kaydedilmemiş iş varsa uygulama sorar). Yalnızca kullanıcı açıkça kapatmasını istediğinde kullan.",
             "parameters": {
                 "type": "object",
                 "required": ["app"],
@@ -137,12 +140,26 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "helmet_control",
-            "description": "Iron Man kaskinin vizorunu WiFi ve/veya Bluetooth uzerinden acar ya da kapatir. Yalnizca kullanici acikca kaski acmasini/kapatmasini istediginde kullan.",
+            "description": "Iron Man kaskini WiFi/Bluetooth uzerinden kontrol eder. ac/kapat: vizoru acar/kapatir (yalnizca kullanici acikca isterse). durum: kaskin/zirhin durumunu sorar ve ekranda donen zirh hologramini gosterir (kullanici kaskin/zirhin durumunu sordugunda kullan).",
             "parameters": {
                 "type": "object",
                 "required": ["action"],
                 "properties": {
-                    "action": {"type": "string", "enum": ["ac", "kapat"]}
+                    "action": {"type": "string", "enum": ["ac", "kapat", "durum"]}
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "camera_control",
+            "description": "JARVIS kamerasini acar/kapatir (el takibi, jestler, yuz ifadesi) ya da kameranin son gordugunu (duygu, jest) soyler. genis: tam ekran kamera (tum vucut iskeleti + elle yonetilen 3B kup). Kullanici kamerayi acmani/kapatmani ya da nasil gorundugunu sordugunda kullan.",
+            "parameters": {
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": {"type": "string", "enum": ["ac", "genis", "kapat", "durum"]}
                 },
             },
         },
@@ -205,6 +222,16 @@ TOOLS = [
     },
 
 
+    # ---- v2.8.2: ekranı görme ve bilgisayar kontrolü (core/computer.py)
+    {"type": "function", "function": {"name": "look_at_screen", "description": "Kullanicinin ekraninin goruntusunu alip gorsel modele gosterir ve ne gordugunu anlatir. Kullanici 'ekranima bak', 'ekranda ne var', 'bu hata ne' gibi seyler sordugunda kullan.", "parameters": {"type": "object", "properties": {"question": {"type": "string", "description": "Ekran hakkinda sorulacak soru (bos olabilir)"}}}}},
+    {"type": "function", "function": {"name": "computer_task", "description": "Kullanicinin bilgisayarini onun adina adim adim kullanir: ekrana bakar, tiklar, yazar, tus basar; hedefe ulasana kadar tekrarlar (arka planda). Kullanici bilgisayarda bir sey yapmani istediginde ve bunu baska bir aracla yapamiyorsan kullan. Sifre, odeme, gonderme, silme gibi adimlarda durup sorar.", "parameters": {"type": "object", "required": ["goal"], "properties": {"goal": {"type": "string", "description": "Ulasilacak hedef, orn: 'Spotify'da lo-fi calma listesini ac ve cal'"}}}}},
+    {"type": "function", "function": {"name": "stop_computer_task", "description": "Calisan bilgisayar gorevini durdurur.", "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {"name": "list_windows", "description": "Bilgisayarda acik pencerelerin basliklarini listeler.", "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {"name": "focus_window", "description": "Basliginda verilen kelime gecen pencereyi one getirir.", "parameters": {"type": "object", "required": ["title"], "properties": {"title": {"type": "string"}}}}},
+    {"type": "function", "function": {"name": "keyboard_type", "description": "Aktif pencereye metin yazar. Yalnizca kullanici bir yere yazmani istediginde kullan.", "parameters": {"type": "object", "required": ["text"], "properties": {"text": {"type": "string"}}}}},
+    {"type": "function", "function": {"name": "keyboard_press", "description": "Tus ya da kisayol basar, orn 'enter', 'ctrl+s', 'alt+tab', 'win+d'. Yalnizca kullanici isterse.", "parameters": {"type": "object", "required": ["keys"], "properties": {"keys": {"type": "string"}}}}},
+    {"type": "function", "function": {"name": "mouse_click", "description": "Ekrandaki (x, y) pikseline tiklar (1920x1080 ekran koordinati). Konumu bilmiyorsan computer_task kullan.", "parameters": {"type": "object", "required": ["x", "y"], "properties": {"x": {"type": "integer"}, "y": {"type": "integer"}, "button": {"type": "string", "enum": ["left", "right", "double"]}}}}},
+    {"type": "function", "function": {"name": "save_screenshot", "description": "Ekranin goruntusunu data/ klasorune kaydeder.", "parameters": {"type": "object", "properties": {}}}},
     {"type":"function","function":{"name":"get_jarvis_status","description":"JARVIS özelliklerinin gerçekten kurulu ve erişilebilir olup olmadığını kontrol et.","parameters":{"type":"object","properties":{}}}},
     {"type":"function","function":{"name":"start_planned_task","description":"Çok adımlı veya uzun sürecek hedefi JARVIS planlayıcısına ver. Planı kendi oluşturur, arka planda yürütür ve başarısız adımları düzeltip tekrar dener.","parameters":{"type":"object","required":["title","goal"],"properties":{"title":{"type":"string"},"goal":{"type":"string"}}}}},
     {"type":"function","function":{"name":"browser_search","description":"Gerçek Chrome/Chromium tarayıcı motoruyla web araması yap ve sayfadaki sonuçları oku.","parameters":{"type":"object","required":["query"],"properties":{"query":{"type":"string"}}}}},
@@ -221,9 +248,17 @@ TOOLS = [
     {"type":"function","function":{"name":"knowledge_save","description":"Bir bilgiyi kullanıcının bilgi deposuna not olarak kaydet. Yalnızca kullanıcı açıkça depoya/kaydetmeye dediğinde kullan.","parameters":{"type":"object","required":["text"],"properties":{"text":{"type":"string"},"title":{"type":"string"}}}}},
 ]
 
+# v2.9: kayıt sistemindeki araçlar (core/tools_v29.py)
+TOOLS.extend(tool_registry.schemas())
+
 # v2.6: tüm araç adları ve telefondan varsayılan olarak kapalı olanlar (config.PHONE_ALLOWED_TOOLS bunların dışındakiler).
 TOOL_NAMES = tuple(t["function"]["name"] for t in TOOLS)
-PHONE_BLOCKED_BY_DEFAULT = ("close_application", "paste_text", "paste_clipboard", "stage_self_update")
+# v3.2: kamera hattının bilgisayarı/ekranı/kamerayı kullanan araçları da telefondan varsayılan kapalı.
+PHONE_BLOCKED_BY_DEFAULT = ("close_application", "paste_text", "paste_clipboard", "stage_self_update",
+                            "computer_task", "keyboard_type", "keyboard_press", "mouse_click", "focus_window",
+                            "look_at_screen", "save_screenshot", "camera_control", "set_brain",
+                            # v3.5: cihaz komutu ve dosya içeriği; açmak için PHONE_ALLOWED_TOOLS'a ekle
+                            "device_control", "read_file")
 
 
 class ToolManager:
@@ -236,6 +271,8 @@ class ToolManager:
 
     def execute(self, name, args):
         try:
+            if tool_registry.has(name):
+                return tool_registry.execute(name, args)
             if name == "open_application":
                 return self._open_application(args.get("app", ""))
             if name == "close_application":
@@ -278,7 +315,25 @@ class ToolManager:
                     return self.helmet.ac()
                 if action == "kapat":
                     return self.helmet.kapat()
+                if action == "durum":
+                    status = self.helmet.durum()
+                    from core import events
+                    events.publish("HOLOGRAM", status)
+                    return status + " (Ekranda zırh hologramı gösteriliyor.)"
                 return "Geçersiz kask komutu."
+            if name == "camera_control":
+                from core import events
+                action = args.get("action", "")
+                if action in ("ac", "genis", "kapat"):
+                    events.publish("CAMERA", action)
+                    return {"ac": "Kamera açılıyor.", "genis": "Geniş kamera açılıyor.",
+                            "kapat": "Kamera kapatılıyor."}[action]
+                st = events.STATE
+                if not st.get("camera_on"):
+                    return "Kamera şu an kapalı."
+                return (f"Kamera açık. Yüz ifadesi: {st.get('emotion') or 'belirsiz'}. "
+                        f"Son jest: {st.get('gesture') or 'yok'}. "
+                        f"Masaüstü kontrolü: {'açık' if st.get('control_mode') else 'kapalı'}.")
             if name == "run_background_task":
                 # ToolManager receives a callback from JarvisBrain after initialization.
                 runner = getattr(self, "background_runner", None)
@@ -315,6 +370,35 @@ class ToolManager:
                 return self._paste_clipboard(bool(args.get("press_enter", False)))
             if name == "paste_text":
                 return self._paste_text(args.get("text", ""), bool(args.get("press_enter", False)))
+            # ---- v2.8.2: ekran ve bilgisayar kontrolü
+            if name in ("look_at_screen", "computer_task", "stop_computer_task", "list_windows",
+                        "focus_window", "keyboard_type", "keyboard_press", "mouse_click", "save_screenshot"):
+                from core import computer as C
+                if name == "look_at_screen":
+                    return C.look_at_screen(args.get("question", ""))
+                if name == "computer_task":
+                    if not hasattr(self, "computer_agent"):
+                        self.computer_agent = C.ComputerAgent()
+                    return self.computer_agent.start(args.get("goal", ""))
+                if name == "stop_computer_task":
+                    agent = getattr(self, "computer_agent", None)
+                    if agent and agent.busy:
+                        agent.stop_flag = True
+                        return "Bilgisayar görevi durduruluyor."
+                    return "Çalışan bilgisayar görevi yok."
+                if name == "list_windows":
+                    return "Açık pencereler:\n" + "\n".join("- " + t for t in C.list_windows()[:40])
+                if name == "focus_window":
+                    return C.focus_window(args.get("title", ""))
+                if name == "keyboard_type":
+                    return C.type_text(args.get("text", ""))
+                if name == "keyboard_press":
+                    return C.press_keys(args.get("keys", ""))
+                if name == "mouse_click":
+                    kind = {"right": "right_click", "double": "double_click"}.get(args.get("button"), "click")
+                    return C.mouse(kind, args.get("x"), args.get("y"))
+                if name == "save_screenshot":
+                    return C.save_screenshot()
             return "Bilinmeyen araç."
         except Exception as exc:
             return f"TOOL_ERROR: {exc}"
@@ -411,21 +495,32 @@ class ToolManager:
 
     def _open_application(self, app):
         exe = APP_ALIASES.get(app.strip().lower())
-        if not exe:
+        if exe:
+            if exe == "explorer.exe":
+                subprocess.Popen(["explorer.exe"])
+                return "Dosya Gezgini açıldı."
+            path = shutil.which(exe)          # hızlı yol; yoksa Başlat Menüsü dizinine düş
+            if path:
+                subprocess.Popen([path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return f"{app} açıldı."
+        # v2.9: Başlat Menüsü'ndeki her uygulama (core/apps.py)
+        if not getattr(__import__('config'), "APP_DISCOVERY", True):
+            if exe:
+                path = self._find_executable(exe)
+                if path:
+                    subprocess.Popen([path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    return f"{app} açıldı."
             return "Bu uygulamaya izin verilmiyor."
-        path = self._find_executable(exe)
-        if path:
-            subprocess.Popen([path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            return f"{app} açıldı."
-        if exe == "explorer.exe":
-            subprocess.Popen(["explorer.exe"])
-            return "Dosya Gezgini açıldı."
-        return f"{app} bilgisayarda bulunamadı."
+        from core import apps
+        return apps.open_app(app)
 
     def _close_application(self, app):
         exe = APP_ALIASES.get(app.strip().lower())
         if not exe:
-            return "Bu uygulama izin verilen listede değil."
+            if not getattr(__import__('config'), "APP_DISCOVERY", True):
+                return "Bu uygulama izin verilen listede değil."
+            from core import apps
+            return apps.close_app(app)
         result = subprocess.run(
             ["taskkill", "/IM", exe, "/T", "/F"],
             capture_output=True, text=True, shell=False
@@ -433,13 +528,13 @@ class ToolManager:
         return f"{app} kapatıldı." if result.returncode == 0 else f"{app} çalışmıyor veya kapatılamadı."
 
     def _standard_folder(self, name):
-        home = Path.home()
+        from core.files import known_folder          # v3.5: OneDrive'a taşınmış klasörün gerçek yeri
         mapping = {
-            "masaüstü": home / "Desktop", "desktop": home / "Desktop",
-            "belgeler": home / "Documents", "documents": home / "Documents",
-            "indirilenler": home / "Downloads", "downloads": home / "Downloads",
+            "masaüstü": "Desktop", "desktop": "Desktop", "belgeler": "Documents", "documents": "Documents",
+            "indirilenler": "Downloads", "downloads": "Downloads",
         }
-        return mapping.get(name.strip().lower())
+        key = mapping.get(name.strip().lower())
+        return known_folder(key) if key else None
 
     def _open_folder(self, folder):
         path = self._standard_folder(folder)
@@ -451,26 +546,15 @@ class ToolManager:
         return f"{folder} klasörü açıldı."
 
     def _safe_path(self, text):
+        from core import files
         raw = Path(os.path.expandvars(os.path.expanduser(text.strip())))
-        if not raw.is_absolute():
-            raw = Path.cwd() / raw
-        raw = raw.resolve()
-        home = Path.home().resolve()
-        roots = [(home / x).resolve() for x in ("Desktop", "Documents", "Downloads")]
-        for base in roots:
-            try:
-                raw.relative_to(base)
-                return raw
-            except ValueError:
-                pass
-        return None
+        return files.allowed(raw if raw.is_absolute() else Path.cwd() / raw)
 
     def _open_file(self, path_text):
-        path = self._safe_path(path_text)
-        if not path:
-            return "Güvenlik nedeniyle dosya yalnızca Masaüstü/Belgeler/İndirilenler altından açılabilir."
-        if not path.exists() or not path.is_file():
-            return "Dosya bulunamadı."
+        from core import files
+        path, error = files.resolve(path_text)       # v3.5: tam yol ya da yalnızca dosya adı
+        if error:
+            return error
         os.startfile(str(path))
         return f"{path.name} açıldı."
 

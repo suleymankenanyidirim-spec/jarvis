@@ -2,6 +2,7 @@ pygame
 requests
 psutil
 numpy
+pillow
 sounddevice
 faster-whisper
 openwakeword
@@ -12,6 +13,7 @@ duckduckgo-search==8.1.1
 edge-tts
 pyserial
 flask
+anthropic>=0.125,<1
 WMI
 playwright
 pyperclip
@@ -19,3 +21,5 @@ pyautogui
 qrcode
 pypdf
 piper-tts
+opencv-python
+mediapipe

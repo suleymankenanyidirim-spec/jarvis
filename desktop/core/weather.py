@@ -108,3 +108,49 @@ def summary(w):
 
 def visual(w):
     return {"type": "weather", "side": "center", "data": w}
+
+
+# ---------------------------------------------------------------- v3.2: HUD üst şeridi ve W paneli (info_hud)
+KIND_TR = {"clear": "açık", "partly": "parçalı bulutlu", "cloud": "bulutlu", "fog": "sisli",
+           "rain": "yağmurlu", "snow": "karlı", "storm": "fırtınalı"}
+
+
+def weather_kind(code):
+    if code == 0:
+        return "clear"
+    if code in (1, 2):
+        return "partly"
+    if code == 3:
+        return "cloud"
+    if code in (45, 48):
+        return "fog"
+    if code in (71, 73, 75, 77, 85, 86):
+        return "snow"
+    if code in (95, 96, 99):
+        return "storm"
+    if code in (51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82):
+        return "rain"
+    return "cloud"
+
+
+def fetch(lat, lon, days=4, http=None):
+    """Panel verisi: {"current": {...}, "daily": [...], "at"} (ev konumu, 10 dk'da bir)."""
+    if http is None:
+        import requests as http
+    r = http.get(FORECAST_URL, timeout=8, params={
+        "latitude": lat, "longitude": lon,
+        "current": "temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code",
+        "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
+        "forecast_days": max(1, min(int(days), 16)), "timezone": "auto"})
+    r.raise_for_status()
+    j = r.json()
+    c, d = j["current"], j["daily"]
+    rain = d.get("precipitation_probability_max") or [None] * len(d["time"])
+    daily = [{"date": d["time"][i], "kind": weather_kind(int(d["weather_code"][i])),
+              "max": float(d["temperature_2m_max"][i]), "min": float(d["temperature_2m_min"][i]),
+              "rain": rain[i]}
+             for i in range(len(d["time"]))]
+    return {"current": {"temp": float(c["temperature_2m"]), "feels": float(c["apparent_temperature"]),
+                        "hum": float(c["relative_humidity_2m"]), "wind": float(c["wind_speed_10m"]),
+                        "kind": weather_kind(int(c["weather_code"]))},
+            "daily": daily, "at": time.time()}

@@ -1,4 +1,4 @@
-# J.A.R.V.I.S. v3.1
+# J.A.R.V.I.S. v3.6
 
 Türkçe konuşan kişisel yapay zeka asistanı: Windows'ta çalışan masaüstü JARVIS (Ollama, HUD, ses, araçlar, Iron Man kaskı)
 ve ona bağlanan **telefon uygulaması**.
@@ -21,7 +21,7 @@ tests/     → Motorun kendi testleri
 
 Sesli konuşma (mikrofon), cümle cümle sesli cevap, eller serbest mod, PC ile eşitlenen hafıza ("hatırla …", "unut …",
 AYAR → HAFIZA), arka plan görevlerini izleme ve bitince bildirim, kask aç/kapat (PC yoksa doğrudan ESP32'ye).
-Ana ekran sadedir: dokun = konuş, yukarı kaydır = yaz, çift dokun = mod, uzun bas = ayarlar.
+Ana ekran sadedir: dokun = konuş, yukarı kaydır = yaz, aşağı kaydır = kamera, çift dokun = görünüm, uzun bas = ayarlar.
 
 ## Kurulum (bir kerelik)
 
@@ -44,6 +44,12 @@ Ana ekran sadedir: dokun = konuş, yukarı kaydır = yaz, çift dokun = mod, uzu
 ### 4. PC tarafı
 1. Release'teki `JARVIS_desktop.zip`'i `C:\JARVIS`'e çıkar (eski `data` klasörünün üzerine yazma — hafızan orada).
 2. `INSTALL.bat` → `START_JARVIS.bat` (ya da kendini onarma ile: `KUR.bat` → `BASLAT.bat`, aşağıya bak).
+   Yerel modeller (bir kez):
+   ```
+   ollama pull qwen3:8b
+   ollama pull qwen3-vl:8b     # v3.6: telefon kamerasından görme (yoksa Claude Haiku ya da kurulu başka görsel model)
+   ollama pull bge-m3          # v3.3: hafızada anlam araması (~1,2 GB, işlemcide çalışır; yoksa kelime araması)
+   ```
 3. Konsolda (ve `data/phone_link.txt` içinde) şu satırlar çıkar:
    ```
    [TELEFON] Ev WiFi linki       : http://192.168.1.20:5000/?pair=ABCD2345&pcs=...
@@ -96,6 +102,42 @@ JARVIS bir soru gelince **önce `D:\JARVIS_Bilgi` klasörüne** bakar, orada yok
 - Telefondan: uzun bas → AYAR → **BİLGİ DEPOSU** → not ya da dosya gönder (`telefon/` klasörüne düşer).
 - Masaüstü kısayolları: `MASAUSTU_KISAYOL.bat` ("JARVIS" ve "JARVIS Bilgi Deposu").
 - Ayarlar `config.py` → v2.8 bölümü (`KNOWLEDGE_DIR`, `KNOWLEDGE_WEB_FALLBACK` …).
+
+## Kalıcı hafıza (v3.3)
+Konuşma 2 dakika sessiz kalınca JARVIS kalıcı bilgileri kendisi kaydeder, biten günleri tek satırla özetler ve haftada bir
+kısa bir kullanıcı profili yazar. Hepsi bu bilgisayardaki modelle yapılır, buluta bir şey gitmez.
+- Kayıtları görmek, düzeltmek, silmek: telefonda AYAR → HAFIZA (kendi kaydettikleri **OTOMATİK** etiketlidir).
+- Kapatmak: `config_local.py` → `MEMORY_AUTO_EXTRACT = False` (olay özeti: `MEMORY_EVENTS`, profil: `MEMORY_PROFILE`).
+
+## Akıllı model seçimi ve bütçe (v3.4, isteğe bağlı)
+Claude anahtarı varsa zor sorular Claude'a gider; sohbet ve komutlar yerelde kalır. Anahtar yoksa her şey yereldir.
+1. `py -m pip install -r requirements.txt` (`anthropic` paketi eklendi).
+2. Anahtarı `ANTHROPIC_API_KEY` ortam değişkenine yaz ya da HUD → AYARLAR → YAPAY ZEKA'ya gir. Koda ya da git'e yazma.
+- "Haiku'ya sor …", "daha akıllı düşün", "derin düşün …" (Sonnet, günde 3), "bu ay ne kadar harcadım?"
+- Sınırlar: `config_local.py` → `BULUT_AYLIK_SINIR_TL` (250), `SONNET_DAILY_LIMIT` (3), `USD_TRY` (kuru elle güncelle).
+- Claude'a giden soruyla birlikte ilgili hafıza kayıtları ve son mesajlar da gider. Kapatmak: `ROUTER_ENABLED = False`.
+
+## Araçlar ve WiFi cihazları (v3.5)
+"Yılbaşına kaç gün kaldı", "10 dakikalık zamanlayıcı kur", "1250 liranın yüzde 18'i kaç", "fizik raporunu bul",
+"tez.pdf dosyasını özetle". Dosyalar yalnızca Masaüstü, Belgeler, İndirilenler ve bilgi deposunda aranır.
+
+Kendi ESP32 cihazını eklemek:
+1. `desktop/JARVIS_Cihaz_Ornek/` içinde `wifi_ayarlar.ornek.h`'yi `wifi_ayarlar.h` olarak kopyala, WiFi bilgilerini yaz,
+   `.ino`'yu karta yükle. Seri Monitör IP adresini gösterir.
+2. `cihazlar.ornek.json`'u `data/cihazlar.json` olarak kopyala; ad, IP ve izinli komutları yaz.
+3. "Masa lambasını aç", "cihazların durumu ne?" Listede olmayan komut gönderilmez.
+- Telefondan cihaz komutu (`device_control`) ve dosya okuma (`read_file`) kapalıdır; açmak için adını
+  `PHONE_ALLOWED_TOOLS` listesine ekle.
+
+## Görme: telefon kamerası (v3.6)
+Telefonda kamerayı aç → **NE GÖRÜYORSUN?**, **YAZIYI OKU** ya da sesli sor. PC modunda kareyi PC'deki `qwen3-vl:8b` yorumlar;
+"detaylı bak" dersen Claude Haiku bakar. Sonra "az önce ne gördün?" diye sorabilirsin. Görüntü kaydedilmez, kişiler yüzünden
+tanınmaz.
+- **Kamera için APK ya da https gerekir:** telefon tarayıcısı `http://192.168…` linkinde kamerayı açmaz. APK'yı kur ya da
+  aşağıdaki Tailscale https adresini kullan.
+- **İlk cevap geç gelir:** 8 GB ekran kartına `qwen3:8b` ve `qwen3-vl:8b` birlikte sığmaz, Ollama modeli değiştirir. Bu,
+  birkaç saniyeden bir dakikaya kadar sürebilir; arka arkaya sorular hızlıdır.
+- Görüntünün hiç Claude'a gitmemesi için: `config_local.py` → `VISION_CLOUD = False`.
 
 ## Telefondan internet üzerinden (GitHub Pages + Tailscale https)
 iPhone dahil her telefonda, evde ya da dışarıda, https ile çalışır; port açılmaz, veri yalnızca senin cihazların
@@ -244,5 +286,5 @@ npm run serve                                # web sürümünü yerelde dene: ht
 Yerelde imza ortam değişkenleri yoksa debug APK derlenir. GitHub Actions'taki APK sabit anahtarla imzalı release'tir
 (yukarıda *Android imzalama (release APK)*).
 
-Sürüm geçmişi: `desktop/CHANGELOG_v3.1.md`, `desktop/CHANGELOG_v3.0.md`, `desktop/CHANGELOG_v2.9.md`, `desktop/CHANGELOG_v2.8.md`, `desktop/CHANGELOG_v2.7.md` … `desktop/CHANGELOG_v2.2.md`, `desktop/CHANGELOG_v2.1.md`,
+Sürüm geçmişi: `desktop/CHANGELOG_v3.6.md`, `desktop/CHANGELOG_v3.5.md`, `desktop/CHANGELOG_v3.4.md`, `desktop/CHANGELOG_v3.3.md`, `desktop/CHANGELOG_v3.2.md`, `desktop/CHANGELOG_v3.1.md`, `desktop/CHANGELOG_v3.0.md`, `desktop/CHANGELOG_v2.9.md`, `desktop/CHANGELOG_v2.8.md`, `desktop/CHANGELOG_v2.7.md` … `desktop/CHANGELOG_v2.2.md`, `desktop/CHANGELOG_v2.1.md`,
 `desktop/CHANGELOG_v1.4.md`, `desktop/CHANGELOG_v1.3.md`, `desktop/CHANGELOG_v1.2.md`.

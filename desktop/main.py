@@ -105,6 +105,60 @@ def start_update_watch(brain):
     return t
 
 
+# --------------------------------------------------------------- v3.2: kamera hattından gelen servisler
+def load_cloud_keys():
+    """v2.8: HUD'dan girilen Claude/GPT/Gemini anahtarlarını ortam değişkenlerine yükler."""
+    try:
+        from core import providers
+        providers.apply_env()
+    except Exception as exc:
+        print("[AI] Anahtarlar yüklenemedi:", exc)
+
+
+def start_assistant_services(brain):
+    """Hatırlatıcılar, uygulama listesi ve öğrenme döngüsü (HUD'lu ve arka plan modunda)."""
+    try:
+        from core import reminders
+        tasks = getattr(brain, "tasks", None)     # v3.5: süresi dolan telefona da görev bildirimiyle gider
+        reminders.service(notify=tasks and (lambda title, text: tasks.add_finished(title, text, "hatirlatma")))
+        # kaçırılan hatırlatmalar açılışta söylenir
+    except Exception as exc:
+        print("[HATIRLATICI] Başlatılamadı:", exc)
+    if _cfg("APP_DISCOVERY", True):
+        def _warm_apps():
+            try:
+                from core import apps
+                apps.index().find("jarvis-hazirlik", retry=False)
+            except Exception as exc:
+                print("[UYGULAMA] Liste hazırlanamadı:", exc)
+        threading.Thread(target=_warm_apps, daemon=True).start()
+    try:
+        brain.keeper.start()                     # v3.3: hafıza bakımı (çıkarım, olay özeti, profil)
+    except Exception as exc:
+        print("[HAFIZA] Bakım başlatılamadı:", exc)
+    try:
+        from core.learner import LearningLoop
+        brain.learner = LearningLoop(brain, _cfg("LEARN_INTERVAL_MIN", 30),
+                                     enabled=_cfg("LEARNING_LOOP", True),
+                                     research=_cfg("LEARN_RESEARCH", True))
+        brain.learner.start()
+    except Exception as exc:
+        print("[ÖĞRENME] Başlatılamadı:", exc)
+
+
+def start_desktop_logo():
+    """v2.8: masaüstünün sağ üstünde küçük JARVIS logosu (ayrı süreç, JARVIS kapanınca kapanır)."""
+    if not _cfg("DESKTOP_LOGO", True):
+        return
+    try:
+        import subprocess
+        logo = os.path.join(os.path.dirname(os.path.abspath(__file__)), "interface", "desktop_logo.py")
+        subprocess.Popen([sys.executable, logo, str(os.getpid())],
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except Exception as exc:
+        print("[LOGO] başlatılamadı:", exc)
+
+
 def start_phone(brain):
     """Telefon sunucusunu başlatır; başlatılamazsa (port dolu, flask yok…) None döner."""
     if not _cfg("PHONE_SERVER_ENABLED", True):
@@ -142,14 +196,17 @@ def main(argv=None):
 
     apply_pending_update()
 
+    load_cloud_keys()
     from core.brain import JarvisBrain
     brain = JarvisBrain()
     start_update_watch(brain)
+    start_assistant_services(brain)
 
     if args.headless:
         return run_headless(brain)
 
     start_phone(brain)
+    start_desktop_logo()
     from interface.gpu_hud import GPUHUD      # pygame yalnızca HUD modunda yüklenir
     GPUHUD(brain, 1280, 720).run()
     return 0

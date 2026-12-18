@@ -277,6 +277,14 @@ class PhoneServer:
     def _tagged(text):
         return "[Telefondan] " + text if _config("PHONE_TAG_MESSAGES", False) else text
 
+    def _model(self):
+        """v3.4: cevabı veren model (YEREL / HAIKU / SONNET); eski uygulama bu alanı yok sayar."""
+        try:
+            value = self.brain.answered_by()
+        except AttributeError:
+            return ""
+        return value if isinstance(value, str) else ""
+
     def _deny(self):
         wait = self.limiter.retry_after(self._client())
         if wait:
@@ -459,7 +467,34 @@ class PhoneServer:
                 reply = self.brain.ask(self._tagged(text), session_id=session, source="phone")
             except Exception as exc:
                 reply = f"Hata: {exc}"
-            return jsonify({"reply": reply, "session_id": session})
+            out = {"reply": reply, "session_id": session}
+            if self._model():
+                out["model"] = self._model()
+            return jsonify(out)
+
+        @app.route("/api/vision", methods=["POST"])
+        def vision():
+            # v3.6: {image: base64 JPEG, question, session_id} -> {reply, session_id, model}. Görüntü kaydedilmez.
+            if not self._authorized():
+                return self._deny()
+            from core import sight
+            if (request.content_length or 0) > sight.max_bytes() * 1.4 + 16384:     # base64 ~%35 büyütür
+                return jsonify({"error": "Görüntü çok büyük."}), 413
+            body = request.get_json(silent=True)
+            body = body if isinstance(body, dict) else {}
+            session = phone_session(body.get("session_id"))
+            try:
+                reply = self.brain.see(body.get("image"), str(body.get("question") or "").strip(),
+                                       session_id=session, source="phone")
+            except sight.SightError as exc:
+                return jsonify({"error": str(exc)}), exc.status
+            except Exception as exc:
+                print("[GÖRME] beklenmeyen hata:", type(exc).__name__)
+                return jsonify({"error": "Görüntü yorumlanamadı (beklenmeyen hata)."}), 500
+            out = {"reply": reply, "session_id": session}
+            if self._model():
+                out["model"] = self._model()
+            return jsonify(out)
 
         @app.route("/api/ask_stream", methods=["POST"])
         def ask_stream():
@@ -479,6 +514,8 @@ class PhoneServer:
                 yield sse_format({"type": "start", "session_id": session})
                 try:
                     for event in self.brain.ask_stream(self._tagged(text), session_id=session, source="phone"):
+                        if event.get("type") == "done" and self._model():
+                            event = dict(event, model=self._model())
                         yield sse_format(event)
                 except Exception as exc:
                     yield sse_format({"type": "error", "error": f"Hata: {exc}"})
@@ -577,7 +614,7 @@ class PhoneServer:
                     item = item if isinstance(item, dict) else {}
                     cid = item.get("client_id")
                     try:
-                        res = mem.add_memory(item.get("content", ""), client_id=cid)
+                        res = mem.add_memory(item.get("content", ""), client_id=cid, kind=item.get("kind"))
                     except ValueError:
                         res = {"status": "invalid", "id": None}
                     results.append(dict(res, client_id=cid))
@@ -590,13 +627,13 @@ class PhoneServer:
                     return jsonify({"error": "Geçersiz id."}), 400
                 if not content:
                     return jsonify({"error": "Boş hafıza kaydı."}), 400
-                res = mem.update_memory(mid, content)
+                res = mem.update_memory(mid, content, kind=body.get("kind"))
                 if res is None:
                     return jsonify({"error": "Kayıt bulunamadı."}), 404
                 return jsonify(res)
             if not content:
                 return jsonify({"error": "Boş hafıza kaydı."}), 400
-            return jsonify(mem.add_memory(content, client_id=body.get("client_id")))
+            return jsonify(mem.add_memory(content, client_id=body.get("client_id"), kind=body.get("kind")))
 
         @app.route("/api/history", methods=["GET", "POST"])
         def history():
@@ -626,7 +663,7 @@ class PhoneServer:
                 return self._deny()
             items = self.brain.task_status()[:20]
             slim = [{k: t.get(k) for k in ("id", "title", "status", "progress", "progress_note",
-                                            "created_at", "finished_at", "error")} for t in items]
+                                            "created_at", "finished_at", "error", "kind")} for t in items]
             return jsonify({"tasks": slim})
 
         @app.route("/api/tasks/<task_id>")

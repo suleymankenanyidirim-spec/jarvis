@@ -84,3 +84,8 @@ test("Oturum kimliği: biçim ve doğrulama", () => {
   assert.ok(!ST.isValidSessionId("a".repeat(65)));
   assert.ok(!ST.isValidSessionId(undefined));
 });
+
+test("v3.4: PC cevabında model etiketi; eski sürümde etiketsiz", () => {
+  assert.equal(ST.pcLabel("HAIKU"), "PC · JARVIS · HAIKU");
+  assert.equal(ST.pcLabel(undefined), "PC · JARVIS");
+});

@@ -341,7 +341,8 @@ class SpeakerPipelineTest(unittest.TestCase):
             from voice import speaker
         except ImportError as exc:
             self.skipTest(str(exc))
-        self.assertEqual(set(speaker.VOICE_PROFILES), {"V1", "V2", "V3"})
+        # v2.8.3: V4-V6 eklendi; eski üç profil korunmalı.
+        self.assertTrue({"V1", "V2", "V3"} <= set(speaker.VOICE_PROFILES))
         speaker.set_profile("V1")
         self.assertEqual(tts.EdgeEngine().signature(), "tr-TR-AhmetNeural|+8%|+0Hz")
         speaker.set_profile("V3")

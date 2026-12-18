@@ -414,6 +414,7 @@
     const small = Math.min(window.innerWidth || 400, window.innerHeight || 700) < 500;
     const core = buildCore(7, painter.kind === "webgl" ? (small ? 480 : 650) : 320, painter.kind === "webgl" ? 56 : 40);
     const m = { bright: 0.55, spin: 0.10, gather: 0, think: 0, level: 0, angle: 0, t: 0 };
+    let last = 0, raf = 0;
     const hud = {
       mode: MODES.includes(opts.mode) ? opts.mode : "cekirdek",
       state: "idle",
@@ -425,9 +426,10 @@
       nextMode() { hud.mode = MODES[(MODES.indexOf(hud.mode) + 1) % MODES.length]; return hud.mode; },
       setLowPower(on) { hud.lowPower = !!on; },
       setLevelSource(fn) { hud.levelSource = fn; },
+      paused: false,
+      setPaused(p) { hud.paused = !!p; if (!hud.paused && !raf) { last = 0; raf = requestAnimationFrame(frame); } },
       frame,
     };
-    let last = 0, raf = 0;
     function level(t) {
       let v = null;
       if (hud.levelSource) { try { v = hud.levelSource(hud.state); } catch (_) { v = null; } }
@@ -437,6 +439,7 @@
       return 0;
     }
     function frame(now) {
+      if (hud.paused) { raf = 0; return; }
       raf = requestAnimationFrame(frame);
       if (document.hidden) return;
       const fps = hud.lowPower ? 30 : 60;

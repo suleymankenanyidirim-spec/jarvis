@@ -335,3 +335,44 @@ def from_config(cfg):
     return KnowledgeBase(root, refresh_seconds=cfg("KNOWLEDGE_REFRESH_SECONDS", 30),
                          min_score=cfg("KNOWLEDGE_MIN_SCORE", 0.5), max_file_mb=cfg("KNOWLEDGE_MAX_FILE_MB", 20),
                          extra_dirs=extra)
+
+
+# ---------------------------------------------------------------- v3.2: öğrenme döngüsü (core/learner.py) uyumu
+class _LearnerView:
+    """Kamera hattının öğrenme döngüsü kb().root ve kb().write_note(klasör, ad, metin) bekler.
+
+    Notlar aynı depoya (KNOWLEDGE_DIR) yazılır ve bir sonraki aramada dizine girer.
+    """
+
+    def __init__(self, base):
+        self.base = base
+        self.root = base.root
+
+    def write_note(self, folder, name, text):
+        self.base.ensure()
+        path = self.root / safe_filename(folder) / (safe_filename(name) + ".md")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(str(text), encoding="utf-8")
+        try:
+            self.base.refresh(force=True)
+        except Exception:
+            pass
+        return path
+
+    def context(self, query):
+        hits = self.base.search(query)
+        return self.base.context(hits) if hits else ""
+
+
+_view = None
+
+
+def kb():
+    global _view
+    if _view is None:
+        import config
+        base = from_config(lambda n, d=None: getattr(config, n, d))
+        if base is None:                       # KNOWLEDGE_ENABLED = False: öğrenme yine de yazabilsin
+            base = KnowledgeBase(data_path("bilgi"))
+        _view = _LearnerView(base)
+    return _view

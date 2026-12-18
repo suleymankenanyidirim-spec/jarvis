@@ -10,6 +10,7 @@ from tests.test_brain import BrainTestBase, FakeResponse   # noqa: F401 (sahte r
 from core import visuals as V
 from core import weather, wiki
 from core.home import Home
+from tests.needs import needs
 
 
 class ComboTest(unittest.TestCase):
@@ -57,6 +58,7 @@ class DetectTest(unittest.TestCase):
         self.assertEqual(V.helmet_state("Kask kapalı"), "closed")
         self.assertEqual(V.helmet_state("yapılandırılmamış"), "unknown")
 
+    @needs("PIL", "numpy")
     def test_image_to_strokes(self):
         from PIL import Image, ImageDraw
         im = Image.new("RGB", (120, 80), "black")
@@ -240,6 +242,7 @@ class BrainVisualsTest(BrainTestBase):
             self.assertEqual(self.brain.ask("selam"), "Ctrl + C")
 
 
+@needs("numpy")
 class CardLayerTest(unittest.TestCase):
     def setUp(self):
         from interface.cards import CardLayer
