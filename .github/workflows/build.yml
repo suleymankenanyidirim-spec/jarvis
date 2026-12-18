@@ -25,7 +25,7 @@ env:
 jobs:
   test:
     name: Testler (Python ${{ matrix.python }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04        # ubuntu-latest (26.04) Python 3.9 sunmuyor
     strategy:
       fail-fast: false
       matrix:

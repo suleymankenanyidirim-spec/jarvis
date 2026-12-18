@@ -60,7 +60,10 @@ class ModulesUseBaseDirTest(_InOtherCwd):
         mem = MemoryStore(rel)
         self.assertEqual(mem.db_path.resolve(), (Path(self.tmp.name) / "sub" / "m.db").resolve())
         self.assertTrue(mem.db_path.exists())
-        self.assertFalse((Path(self.tmp.name) / rel).exists())
+        # Linux'ta /tmp kısa olduğundan "../.." köke dayanıp aynı dosyaya dönebilir; o zaman bakılacak ikinci yer yok.
+        by_cwd = Path(os.path.normpath(os.path.join(self.tmp.name, rel)))
+        if by_cwd != Path(self.tmp.name) / "sub" / "m.db":
+            self.assertFalse(by_cwd.exists())
 
     def test_background_relative_path_uses_base(self):
         rel = os.path.relpath(Path(self.tmp.name) / "bg" / "tasks.json", DESKTOP)
